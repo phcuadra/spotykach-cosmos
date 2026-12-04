@@ -1,20 +1,12 @@
 #include "app.h"
 
-#include <functional>
-
 #include "common.h"
-#include "memory/settings.h"
 #include "hw/hardware.h"
-#include "ui/core.ui.h"
-#include "core/core.h"
-#include "memory/storage.h"
-#include "transfer/usb.transfer.h"
-#include "expose.h"
-
-// #define METER
-#ifdef METER
-#include "meter.h"
-#endif
+#include "hw/cosmos.sdram.h"
+#include "memory/settings.h"
+#include "memory/cosmos.storage.h"
+#include "cosmos/cosmos_core.h"
+#include "ui/cosmos.ui.h"
 
 using namespace daisy;
 using namespace infrasonic;
@@ -22,221 +14,131 @@ using namespace infrasonic;
 namespace spotykach {
 
 class AppImpl {
-  public:
+public:
     AppImpl():
-    _ui     { CoreUI(_hw, _core, _settings, _storage) }
+    _ui { _hw, _core, _settings, _storage }
     {}
-
     ~AppImpl() = default;
 
     void Init();
     void Loop();
-    void mod_src(float& out0, float& out1) {
-        _core.mod(Deck::A).process(out0);
-        _core.mod(Deck::B).process(out1);
 
-        _ui.set_lfo(out0, out1);
-    }
-    Core& core() { return _core; }
-    CoreUI& ui() { return _ui; }
-    bool is_transfer() const { return _usb_transfer.is_active(); }
+    CosmosCore& core() { return _core; }
+    CosmosUI& ui() { return _ui; }
 
-    void ProcessAudio(AudioHandle::InputBuffer  in,
+    void ProcessAudio(AudioHandle::InputBuffer in,
                       AudioHandle::OutputBuffer out,
-                      size_t                    size);
+                      size_t size);
 
-  private:
+private:
     NOCOPY(AppImpl)
 
-    #if DEBUG
-    StopwatchTimer _log_timer;
-    void logDebugInfo();
-    #endif
-    bool _log_enabled;
+    Hardware      _hw;
+    CosmosCore    _core;
+    Settings      _settings;
+    CosmosStorage _storage;
+    CosmosUI      _ui;
+};
 
-    Core        _core;
-    CoreUI      _ui;
-    Hardware    _hw;
-    Settings    _settings;
-    Storage     _storage;
-    USBTransfer _usb_transfer { _hw, _core, _ui, _storage };
-};
-};
+} // namespace spotykach
 
 using namespace spotykach;
 
 static AppImpl impl;
 
 static int8_t leds_update_counter = 0;
-void T5Callback(void* data) 
+static void T5Callback(void*)
 {
-    if (!impl.is_transfer()) {
-        impl.ui().process_gate_in();
-        impl.core().prepare();
-    }
-    if (leds_update_counter++ == 3) {
+    if (++leds_update_counter >= 4) {
         leds_update_counter = 0;
         impl.ui().render_leds();
     }
-};
+}
 
-//According to GetPClk2Freq docs, timers run at the frequency twice faster
-//as their peripheral frequency. So call_freq_hz should be twise smaller 
-//then synclock period.
-TimerHandle tim5_handle;
-void StartT5Callback(TimerHandle::PeriodElapsedCallback cb, uint32_t call_freq_hz) {
+static TimerHandle tim5_handle;
+static void StartT5Callback(TimerHandle::PeriodElapsedCallback cb, uint32_t call_freq_hz)
+{
     TimerHandle::Config timcfg;
-    timcfg.periph = TimerHandle::Config::Peripheral::TIM_5;
-    timcfg.dir = TimerHandle::Config::CounterDir::UP;
-    timcfg.period = System::GetPClk2Freq() / call_freq_hz;
+    timcfg.periph     = TimerHandle::Config::Peripheral::TIM_5;
+    timcfg.dir        = TimerHandle::Config::CounterDir::UP;
+    timcfg.period     = System::GetPClk2Freq() / call_freq_hz;
     timcfg.enable_irq = true;
     tim5_handle.Init(timcfg);
     tim5_handle.SetCallback(cb);
     tim5_handle.Start();
-};
+}
 
-void DACCallback(uint16_t **out, size_t size) 
+// Output Deck A & Deck B chaotic drift envelopes on Spotykach's 2 DAC CV outputs!
+static void DACCallback(uint16_t** out, size_t size)
 {
-    for (size_t i = 0; i < size; i++) {
-        float out_a = 0;
-        float out_b = 0;
-        impl.mod_src(out_a, out_b);
-        uint16_t a = __USAT(out_a * (1 << 12), 12);
-        uint16_t b = __USAT(out_b * (1 << 12), 12);
-
+    const float da = impl.core().deck(DeckRef::A).drift_visual();
+    const float db = (impl.core().coupling() == CosmosCore::CouplingMode::Palimpsest)
+                         ? impl.core().palimpsest_vca()
+                         : impl.core().deck(DeckRef::B).drift_visual();
+    const uint16_t a = __USAT(static_cast<int32_t>(da * 4095.0f), 12);
+    const uint16_t b = __USAT(static_cast<int32_t>(db * 4095.0f), 12);
+    for (size_t i = 0; i < size; ++i) {
         out[0][i] = a;
         out[1][i] = b;
     }
-};
+}
 
-static void AudioCallback(AudioHandle::InputBuffer  in,
+static void AudioCallback(AudioHandle::InputBuffer in,
                           AudioHandle::OutputBuffer out,
-                          size_t                    size)
+                          size_t size)
 {
     impl.ProcessAudio(in, out, size);
-};
+}
 
-void AppImpl::Init() 
+void AppImpl::Init()
 {
-    auto sample_rate = 48000;
-    auto block_size = 96;
-    _hw.Init(sample_rate, block_size);
-    _core.init(sample_rate, block_size);
+    _hw.Init(kSampleRate, kAudioBlockSize);
+
+    auto& pool = CosmosSDRAM::pool();
+    CosmosCore::Params cp{};
+    cp.sample_rate = kSampleRate;
+    for (size_t i = 0; i < kTotalLines; ++i) cp.line_bufs[i] = pool.line_buffer(i);
+    cp.line_capacity = pool.line_capacity();
+    for (size_t d = 0; d < kDecksCount; ++d) cp.hall_bufs[d] = pool.hall_buffer(d);
+    _core.init(cp);
+
     _ui.init();
-    
-    _storage.init(_core.deck(Deck::A), _core.deck(Deck::B));
-    _storage.read_settigs();
-    _usb_transfer.init();
+    _storage.init(_core.deck(DeckRef::A), _core.deck(DeckRef::B));
 
     Log::StartLog(false);
-#if DEBUG
-    _log_timer.Init();
-#endif
-
     StartT5Callback(T5Callback, 250);
-
-    
     _hw.StartDAC(DACCallback);
 
     auto& audio = _hw.seed.audio_handle;
     audio.SetSampleRate(SaiHandle::Config::SampleRate::SAI_48KHZ);
-    audio.SetBlockSize(block_size);
+    audio.SetBlockSize(kAudioBlockSize);
     audio.Start(AudioCallback);
 
     _settings.init(_hw);
     _settings.read();
-
     _ui.calibrate(false);
-
-    #ifdef METER
-    Meter::cpu().load.Init(sample_rate, block_size);
-    #endif
 }
 
 void AppImpl::Loop()
 {
-    while(true) {
-        // If boot button held for 3s, reset into bootloader mode for update
-        if (_hw.GetBootButtonHeldTime() >= 3000)
-        {
+    while (true) {
+        if (_hw.GetBootButtonHeldTime() >= 3000) {
             System::ResetToBootloader(System::BootloaderMode::DAISY_INFINITE_TIMEOUT);
         }
-
-        if (_usb_transfer.is_active()) {
-            _usb_transfer.process();
-            continue;
-        }
-
         _ui.process();
         _storage.process();
-
-        #ifndef DEBUG
-        _usb_transfer.check_request();
-        #endif
-        
-        #if DEBUG
-        if(_log_timer.HasPassedMs(250))
-        {
-            logDebugInfo();
-            _log_timer.Restart();
-
-            #ifdef METER
-            auto& loadMeter = Meter::cpu().load;
-            const float avgLoad = loadMeter.GetAvgCpuLoad();
-            const float maxLoad = loadMeter.GetMaxCpuLoad();
-            const float minLoad = loadMeter.GetMinCpuLoad();
-            Log::PrintLine("Processing Load %:");
-            Log::PrintLine("Max: " FLT_FMT3, FLT_VAR3(maxLoad * 100.0f));
-            Log::PrintLine("Avg: " FLT_FMT3, FLT_VAR3(avgLoad * 100.0f));
-            Log::PrintLine("Min: " FLT_FMT3, FLT_VAR3(minLoad * 100.0f));
-            #endif
-        }
-        #endif
     }
 }
 
-void AppImpl::ProcessAudio(AudioHandle::InputBuffer  in,
+void AppImpl::ProcessAudio(AudioHandle::InputBuffer in,
                            AudioHandle::OutputBuffer out,
-                           size_t                    size)
+                           size_t size)
 {
-    if (_usb_transfer.is_active()) {
-        auto channels = _hw.seed.audio_handle.GetChannels();
-        for (size_t ch = 0; ch < channels; ch++) std::fill(out[ch], out[ch] + size, 0.f);
-        return;
-    }
-
-    #ifdef METER
-    Meter::cpu().load.OnBlockStart();
-    #endif
-    
     _hw.ProcessAnalogControls();
-    _ui.tick();
+    _ui.process_midi();
     _ui.read_cv();
     _core.process(in, out, size);
-
-    #ifdef METER
-    Meter::cpu().load.OnBlockEnd();
-    #endif
 }
 
-#if DEBUG
-void AppImpl::logDebugInfo()
-{
-    Expose::values().print();
-
-    // float val = hw.GetAnalogControlValue(Hardware::CTRL_PITCH_A);
-    // float val = hw.GetControlVoltageValue(Hardware::CV_V_OCT_A);
-    // Log::PrintLine(FLT_FMT(5), FLT_VAR(5, val));
-    // uint16_t touch = hw.GetMpr121TouchStates();
-}
-#endif
-
-void Application::Init() 
-{
-    impl.Init();
-}
-
-void Application::Loop() 
-{
-    impl.Loop();
-}
+void Application::Init() { impl.Init(); }
+void Application::Loop() { impl.Loop(); }

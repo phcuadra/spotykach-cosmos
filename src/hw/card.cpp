@@ -1,6 +1,6 @@
 #include "card.h"
 #include "../memory/wav.h"
-#include "../core/config.h"
+#include "../cosmos/config.h"
 
 using namespace spotykach;
 using namespace daisy;

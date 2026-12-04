@@ -5,14 +5,15 @@
 namespace spotykach {
 
 class Application {
-  public:
-    Application()  = default;
+public:
+    Application() = default;
     ~Application() = default;
 
     void Init();
     void Loop();
 
-  private:
+private:
     NOCOPY(Application)
 };
-};
+
+} // namespace spotykach

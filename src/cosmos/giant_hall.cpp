@@ -1,0 +1,183 @@
+#include "giant_hall.h"
+#include <cmath>
+#include <cstring>
+
+using namespace spotykach;
+
+constexpr size_t GiantHall::kDiffLen[4][2];
+constexpr size_t GiantHall::kTankLen[4];
+
+namespace {
+inline float clamp01(const float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+inline float soft_sat(const float x) { return x / (1.0f + 0.12f * x * x); }
+}
+
+GiantHall::GiantHall():
+_sample_rate { 48000.0f },
+_decay_norm  { 0.65f },
+_damp_norm   { 0.45f },
+_mix_norm    { 0.45f },
+_fb_gain     { 0.85f },
+_damp_coef   { 0.40f },
+_lfo_phase   { 0.0f, 0.27f, 0.59f, 0.83f },
+_raw_buf     { nullptr }
+{}
+
+void GiantHall::init(const float sample_rate, float* sdram_buf)
+{
+    _sample_rate = sample_rate > 1000.0f ? sample_rate : 48000.0f;
+    _raw_buf = sdram_buf;
+
+    float* ptr = sdram_buf;
+    for (size_t s = 0; s < 4; ++s) {
+        for (size_t ch = 0; ch < 2; ++ch) {
+            _diff[s][ch].buf = ptr;
+            _diff[s][ch].len = kDiffLen[s][ch];
+            _diff[s][ch].idx = 0;
+            ptr += kDiffLen[s][ch];
+        }
+    }
+    for (size_t i = 0; i < 4; ++i) {
+        const size_t blen = kTankLen[i] + kTankModPad;
+        for (size_t ch = 0; ch < 2; ++ch) {
+            _tank[i][ch].buf = ptr;
+            _tank[i][ch].base_len = kTankLen[i];
+            _tank[i][ch].buf_len = blen;
+            _tank[i][ch].wr = 0;
+            _tank[i][ch].lp = 0.0f;
+            _tank[i][ch].dc_x = 0.0f;
+            _tank[i][ch].dc_y = 0.0f;
+            ptr += blen;
+        }
+    }
+
+    clear();
+    _apply();
+}
+
+void GiantHall::clear()
+{
+    if (_raw_buf != nullptr) {
+        std::memset(_raw_buf, 0, kRequiredFloats * sizeof(float));
+    }
+    for (size_t i = 0; i < 4; ++i) {
+        for (size_t ch = 0; ch < 2; ++ch) {
+            _tank[i][ch].lp = 0.0f;
+            _tank[i][ch].dc_x = 0.0f;
+            _tank[i][ch].dc_y = 0.0f;
+        }
+    }
+}
+
+void GiantHall::set_decay(const float norm)
+{
+    _decay_norm = clamp01(norm);
+    _apply();
+}
+
+void GiantHall::set_damping(const float norm)
+{
+    _damp_norm = clamp01(norm);
+    _apply();
+}
+
+void GiantHall::set_mix(const float norm)
+{
+    _mix_norm = clamp01(norm);
+}
+
+void GiantHall::_apply()
+{
+    // Musical decay curve: 0.42 (small room) -> 0.968 (kilometers-wide shimmering hall)
+    const float shaped = 1.0f - (1.0f - _decay_norm) * (1.0f - _decay_norm);
+    _fb_gain = 0.42f + 0.548f * shaped;
+
+    // 1-pole HF damping inside tank: 0.90 (bright) down to 0.08 (velvet dark)
+    const float inv = 1.0f - _damp_norm;
+    _damp_coef = 0.08f + 0.82f * (inv * inv);
+}
+
+void GiantHall::process(StereoFrame& inout, const float gate)
+{
+    if (_raw_buf == nullptr) return;
+
+    const float send = clamp01(gate);
+    const float in_l = inout.l * send;
+    const float in_r = inout.r * send;
+
+    // 1. 4-stage stereo allpass input diffusion
+    static constexpr float kDiffG[4] = { 0.62f, 0.58f, 0.54f, 0.50f };
+    float dl = in_l;
+    float dr = in_r;
+    for (size_t s = 0; s < 4; ++s) {
+        dl = _diff[s][0].process(dl, kDiffG[s]);
+        dr = _diff[s][1].process(dr, kDiffG[s]);
+    }
+
+    // 2. Read 4 modulated stereo FDN tank lines
+    static constexpr float kLfoHz[4] = { 0.13f, 0.19f, 0.23f, 0.31f };
+    float tap_l[4];
+    float tap_r[4];
+
+    for (size_t i = 0; i < 4; ++i) {
+        _lfo_phase[i] += kLfoHz[i] / _sample_rate;
+        if (_lfo_phase[i] >= 1.0f) _lfo_phase[i] -= 1.0f;
+        const float mod = 14.0f * (0.5f * (std::sin(_lfo_phase[i] * 6.2831853f) + 1.0f));
+
+        for (size_t ch = 0; ch < 2; ++ch) {
+            TankLine& tl = _tank[i][ch];
+            const float delay = static_cast<float>(tl.base_len) + (ch == 0 ? mod : (14.0f - mod));
+            float rpos = static_cast<float>(tl.wr) - delay;
+            while (rpos < 0.0f) rpos += static_cast<float>(tl.buf_len);
+            const size_t i0 = static_cast<size_t>(rpos) % tl.buf_len;
+            const size_t i1 = (i0 + 1 == tl.buf_len) ? 0 : (i0 + 1);
+            const float frac = rpos - std::floor(rpos);
+            float y = tl.buf[i0] + frac * (tl.buf[i1] - tl.buf[i0]);
+
+            // Gentle HF damping + DC blocker inside tank
+            tl.lp += _damp_coef * (y - tl.lp);
+            const float dc_out = tl.lp - tl.dc_x + 0.997f * tl.dc_y;
+            tl.dc_x = tl.lp;
+            tl.dc_y = dc_out;
+            if (ch == 0) tap_l[i] = dc_out;
+            else         tap_r[i] = dc_out;
+        }
+    }
+
+    // 3. Normalized 4x4 Hadamard feedback mixing (energy-preserving: factor 0.5)
+    auto hadamard4 = [](const float x[4], float y[4]) {
+        const float a = x[0] + x[1];
+        const float b = x[0] - x[1];
+        const float c = x[2] + x[3];
+        const float d = x[2] - x[3];
+        y[0] = 0.5f * (a + c);
+        y[1] = 0.5f * (b + d);
+        y[2] = 0.5f * (a - c);
+        y[3] = 0.5f * (b - d);
+    };
+
+    float mix_l[4], mix_r[4];
+    hadamard4(tap_l, mix_l);
+    hadamard4(tap_r, mix_r);
+
+    // 4. Write diffused input + Hadamard feedback back into tank lines
+    const float inj_l[4] = { dl, -dr,  dl,  dr };
+    const float inj_r[4] = { dr,  dl, -dr,  dl };
+    for (size_t i = 0; i < 4; ++i) {
+        TankLine& tl_l = _tank[i][0];
+        TankLine& tl_r = _tank[i][1];
+        tl_l.buf[tl_l.wr] = soft_sat(mix_l[i] * _fb_gain + inj_l[i] * 0.35f);
+        tl_r.buf[tl_r.wr] = soft_sat(mix_r[i] * _fb_gain + inj_r[i] * 0.35f);
+        if (++tl_l.wr >= tl_l.buf_len) tl_l.wr = 0;
+        if (++tl_r.wr >= tl_r.buf_len) tl_r.wr = 0;
+    }
+
+    // 5. Sum tank taps to stereo wet and blend with dry
+    const float wet_l = 0.5f * (tap_l[0] + tap_l[1] - tap_l[2] + tap_l[3]);
+    const float wet_r = 0.5f * (tap_r[0] - tap_r[1] + tap_r[2] + tap_r[3]);
+
+    const float wet_amt = _mix_norm;
+    const float dry_amt = 1.0f - 0.5f * wet_amt;
+    inout.l = inout.l * dry_amt + wet_l * wet_amt;
+    inout.r = inout.r * dry_amt + wet_r * wet_amt;
+}

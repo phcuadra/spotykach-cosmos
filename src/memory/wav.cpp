@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <cstring>
 #include <algorithm>
-#include "core/config.h"
+#include "cosmos/config.h"
 
 template <typename T>
 T read_val(const uint8_t* data, size_t offset) 

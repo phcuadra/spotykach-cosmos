@@ -1,0 +1,70 @@
+#include "cosmos.sdram.h"
+#include <cstring>
+
+using namespace spotykach;
+
+#define ALIGN32K __attribute__((aligned(32768)))
+#define ALIGN32  __attribute__((aligned(32)))
+
+inline constexpr size_t aligned32k(size_t in)
+{
+    return in + (32768 - (in % 32768));
+}
+
+// 4 x 20s stereo delay lines (~7.68 MB each, ~30.72 MB total)
+static StereoFrame DSY_SDRAM_BSS ALIGN32K _line_buf_0[aligned32k(kMaxLineFrames)];
+static StereoFrame DSY_SDRAM_BSS ALIGN32K _line_buf_1[aligned32k(kMaxLineFrames)];
+static StereoFrame DSY_SDRAM_BSS ALIGN32K _line_buf_2[aligned32k(kMaxLineFrames)];
+static StereoFrame DSY_SDRAM_BSS ALIGN32K _line_buf_3[aligned32k(kMaxLineFrames)];
+
+static StereoFrame* _line_bufs[kTotalLines] = {
+    _line_buf_0,
+    _line_buf_1,
+    _line_buf_2,
+    _line_buf_3
+};
+
+// 2 x GiantHall reverb tanks (~256 KB each)
+static float DSY_SDRAM_BSS ALIGN32K _hall_buf_a[aligned32k(GiantHall::kRequiredFloats)];
+static float DSY_SDRAM_BSS ALIGN32K _hall_buf_b[aligned32k(GiantHall::kRequiredFloats)];
+
+static float* _hall_bufs[kDecksCount] = {
+    _hall_buf_a,
+    _hall_buf_b
+};
+
+// SD card chunk buffer & unused cue scratch
+static uint8_t DSY_SDRAM_BSS ALIGN32 _card_buf[Card::kChunk];
+static size_t  DSY_SDRAM_BSS ALIGN32 _cue_scratch[kMaxSlicePointCount];
+
+CosmosSDRAM::CosmosSDRAM()
+{
+    for (size_t i = 0; i < kTotalLines; ++i) {
+        std::memset(_line_bufs[i], 0, kMaxLineFrames * sizeof(StereoFrame));
+    }
+    for (size_t d = 0; d < kDecksCount; ++d) {
+        std::memset(_hall_bufs[d], 0, GiantHall::kRequiredFloats * sizeof(float));
+    }
+}
+
+StereoFrame* CosmosSDRAM::line_buffer(const size_t idx) const
+{
+    assert(idx < kTotalLines);
+    return _line_bufs[idx];
+}
+
+float* CosmosSDRAM::hall_buffer(const size_t deck_idx) const
+{
+    assert(deck_idx < kDecksCount);
+    return _hall_bufs[deck_idx];
+}
+
+uint8_t* CosmosSDRAM::card_buffer() const
+{
+    return _card_buf;
+}
+
+size_t* CosmosSDRAM::scratch_cues() const
+{
+    return _cue_scratch;
+}

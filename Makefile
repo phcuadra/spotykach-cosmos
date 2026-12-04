@@ -1,5 +1,5 @@
-# Config Options
-# DEBUG=1
+# Spotykach Cosmos — Drifting Memory Station Firmware
+# Standalone alternative firmware for the Synthux Academy Spotykach
 
 ifeq ($(DEBUG), 1)
 C_DEFS += -DINFS_LOG=1
@@ -7,9 +7,7 @@ endif
 
 USE_FATFS = 1
 
-# Project Name
-TARGET = spotykach
-
+TARGET = spotykach-cosmos
 CPP_STANDARD = -std=c++17
 
 LIBDAISY_DIR = lib/libDaisy
@@ -26,21 +24,17 @@ C_INCLUDES = -Isrc/ -Ilib/ \
 C_USR_FLAGS = -ffast-math -funroll-loops
 C_DEFS += -DINFS_LOG_TARGET=daisy::LOGGER_EXTERNAL
 
-# Bare-metal firmware has no OS loader enforcing W^X on ELF program
-# headers, so the RWX LOAD segment warning (binutils >= 2.39) is cosmetic.
 LDFLAGS += -Wl,--no-warn-rwx-segments
 
 CPP_SOURCES = \
 	main.cpp \
 	app.cpp \
-	$(wildcard src/core/*.cpp) \
-	$(wildcard src/core/fx/*.cpp) \
+	$(wildcard src/cosmos/*.cpp) \
+	$(wildcard src/dsp/*.cpp) \
 	$(wildcard src/hw/*.cpp) \
-	$(wildcard src/ui/*.cpp) \
 	$(wildcard src/memory/*.cpp) \
-	$(wildcard src/transfer/*.cpp)
+	$(wildcard src/ui/*.cpp)
 
-# Core location, and generic Makefile.
 SYSTEM_FILES_DIR = $(LIBDAISY_DIR)/core
 include $(SYSTEM_FILES_DIR)/Makefile
 
@@ -51,3 +45,15 @@ libs:
 clean-libs:
 	cd $(LIBDAISY_DIR) && $(MAKE) clean
 	cd $(DAISYSP_DIR) && $(MAKE) clean
+
+# Native Linux C++17 ASan/UBSan DSP verification & WAV demo renderer
+HOST_CXX ?= g++
+test:
+	mkdir -p build
+	$(HOST_CXX) -std=c++17 -O2 -g -fsanitize=address,undefined \
+		-Itests/stub -Isrc -I$(DAISYSP_DIR)/Source \
+		tests/test_cosmos.cpp \
+		$(wildcard src/cosmos/*.cpp) \
+		src/dsp/hann.cpp src/dsp/biquad.cpp src/dsp/filter.cpp \
+		-o build/test_cosmos
+	./build/test_cosmos
