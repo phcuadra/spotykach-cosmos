@@ -66,6 +66,7 @@ public:
     const Disintegrate& disintegrator() const { return _disintegrator; }
 
     float bin_rms(const size_t bin) const { return bin < kRingBins ? _bin_rms[bin] : 0.0f; }
+    float mean_rms() const;
     float current_wear() const { return _disintegrator.wear_at(norm_pos()); }
     float current_flake() const { return _disintegrator.active_flake(); }
 

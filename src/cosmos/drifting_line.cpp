@@ -291,9 +291,13 @@ void DriftingLine::_write_frame_at(const int32_t idx,
         _buf[i0].l = soft_guard(_buf[i0].l + rl);
         _buf[i0].r = soft_guard(_buf[i0].r + rr);
 
-        if (std::fabs(rl) > 0.01f || std::fabs(rr) > 0.01f) {
-            _disintegrator.restore_health_at(_len, i0, rec_gate);
-        }
+        // Re-magnetize oxide health under the active record head (fast on signal, smooth even on soft passages)
+        const bool has_sig = (std::fabs(rl) > 0.002f || std::fabs(rr) > 0.002f);
+        _disintegrator.restore_health_at(_len, i0, has_sig ? rec_gate : (rec_gate * 0.35f));
+    }
+    else if (erase_mult < 0.05f) {
+        // Alt+Seq full clear restores fresh tape oxide health as the erase head sweeps the loop
+        _disintegrator.restore_health_at(_len, i0, 1.0f);
     }
 
     // 4. Update 32-bin live RMS energy map for the LED ring (decimated 1:8, multiply-based bin)
@@ -493,4 +497,11 @@ void DriftingLine::recompute_bin_rms()
         }
         _bin_rms[b] = cnt > 0 ? (sum / static_cast<float>(cnt)) : 0.0f;
     }
+}
+
+float DriftingLine::mean_rms() const
+{
+    float sum = 0.0f;
+    for (float v : _bin_rms) sum += v;
+    return sum * (1.0f / static_cast<float>(kRingBins));
 }

@@ -46,6 +46,8 @@ public:
     // Palimpsest VCA signals
     float active_flake() const { return _active_flake; } // [0..1] smooth instantaneous shedding rate
     float health_at(const float norm_pos) const;          // [0..1] 1 = pristine, 0 = fully eroded
+    float health_bin32(const size_t bin32) const;         // [0..1] average health across LED segment b (8 bins)
+    float mean_health() const;                            // [0..1] average health across entire tape
     float wear_at(const float norm_pos) const { return 1.0f - health_at(norm_pos); }
 
     // Recent flaking activity [0..1] for LED shimmer & 32-bin always-on ring flaking map

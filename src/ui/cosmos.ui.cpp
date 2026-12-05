@@ -95,7 +95,7 @@ void CosmosUI::_init_values()
     for (size_t i = 0; i < kDecksCount; ++i) {
         const auto ref = static_cast<DeckRef>(i);
         auto& d = _core.deck(ref);
-        _feedback[i].set(0.86f);
+        _feedback[i].set(1.0f);
         _dry_wet[i].set(0.65f);
         _size[i].set(0.50f);
         _blur[i].set(0.25f);
@@ -833,8 +833,8 @@ void CosmosUI::_draw_ring(const DeckRef ref)
                               : (0.65f * d.line(0).bin_rms(b) + 0.35f * d.line(1).bin_rms(b));
         const float energy = rms / (0.14f + rms);
 
-        const float h0 = dis0.health_at(bin_norm);
-        const float h1 = dis1.health_at(bin_norm);
+        const float h0 = dis0.health_bin32(b);
+        const float h1 = dis1.health_bin32(b);
         const float health = is_phantom ? h0 : (0.75f * h0 + 0.25f * h1);
         const float crater_mask = health * health;
         const float rim = 4.0f * health * (1.0f - health);

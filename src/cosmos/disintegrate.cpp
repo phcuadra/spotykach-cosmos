@@ -194,6 +194,24 @@ float Disintegrate::health_at(const float norm_pos) const
     return _health[i0] + frac * (_health[i1] - _health[i0]);
 }
 
+float Disintegrate::health_bin32(const size_t bin32) const
+{
+    if (bin32 >= kSparkBins) return 1.0f;
+    const size_t base = bin32 << 3;
+    float sum = 0.0f;
+    for (size_t k = 0; k < 8; ++k) {
+        sum += _health[base + k];
+    }
+    return sum * 0.125f;
+}
+
+float Disintegrate::mean_health() const
+{
+    float sum = 0.0f;
+    for (float h : _health) sum += h;
+    return sum * (1.0f / static_cast<float>(kHealthBins));
+}
+
 void Disintegrate::restore_health_at(const size_t loop_len, const int32_t idx, const float amount)
 {
     if (loop_len < 8 || amount <= 0.0001f) return;

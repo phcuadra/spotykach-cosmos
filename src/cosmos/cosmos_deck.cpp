@@ -61,7 +61,7 @@ _size_norm          { 0.5f },
 _size_mod           { 0.0f },
 _blur_norm          { 0.25f },
 _blur_mod           { 0.0f },
-_fb_norm            { 0.85f },
+_fb_norm            { 1.0f },
 _fb_mod             { 0.0f },
 _dry_wet_norm       { 0.65f },
 _pitch_norm         { 0.5f },
@@ -270,6 +270,15 @@ void CosmosDeck::toggle_record()
 
 void CosmosDeck::set_record(const bool on)
 {
+    if (on && !_rec_on) {
+        // If a line's previous loop has eroded to near-silence (< -36 dBFS), load a fresh tape
+        // oxide map immediately so the ring lights back up cleanly as soon as recording is armed.
+        for (size_t i = 0; i < kLinesPerDeck; ++i) {
+            if (_lines[i].mean_rms() < 0.015f && _lines[i].disintegrator().mean_health() < 0.65f) {
+                _lines[i].disintegrator().reset_tape();
+            }
+        }
+    }
     _rec_on = on;
     _rec_switch.set_on(_rec_on);
 }

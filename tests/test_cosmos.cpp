@@ -416,6 +416,66 @@ int main()
         std::printf("[PASS] Micro-tap shimmer preserves loop audio without dropouts or clicks.\n");
     }
 
+    // 7. Test Oxide Map Reset on Re-Record after eroding to silence + soft-signal overdub heal
+    {
+        auto& da = core.deck(DeckRef::A);
+        da.clear();
+        core.set_coupling(CosmosCore::CouplingMode::Independent);
+        core.set_crossfade(0.0f);
+        da.set_feedback_norm(0.85f);
+        da.set_blur_norm(0.0f);
+        da.set_dry_wet_norm(1.0f);
+        da.set_grit_mode(CosmosDeck::GritMode::Strata);
+        da.set_grit_rate(1.0f);
+        da.set_grit_patch(0.5f);
+        da.set_grit_wear(0.8f);
+        da.set_grit_on(true);
+        da.set_record(false);
+        da.set_reverse(false);
+        da.set_pitch_norm(0.5f);
+        da.line(0).set_length(kSR / 2, true);
+        da.line(1).set_length(kSR / 2, true);
+
+        // Seed short audio and erode it all the way down to near-silence
+        const float f220[1] = { 220.0f };
+        fill_chord(da.line(0).raw(), kSR / 2, f220, 1, 0.30f);
+        da.line(0).finalize_loaded_wav(kSR / 2);
+        std::fill(zero_l.begin(), zero_l.end(), 0.0f);
+        std::fill(zero_r.begin(), zero_r.end(), 0.0f);
+        da.set_feedback_norm(0.60f);
+        for (size_t s = 0; s < kSR * 16; s += blk) core.process(in_ptrs, out_ptrs, blk);
+
+        const float eroded_h = da.line(0).disintegrator().mean_health();
+        const float eroded_r = da.line(0).mean_rms();
+        assert(eroded_h < 0.35f && eroded_r < 0.015f);
+
+        // Arming Play on an eroded-to-silence deck must immediately reset tape health back to 1.0
+        da.set_grit_on(false);
+        da.set_record(true);
+        const float reset_h = da.line(0).disintegrator().mean_health();
+        assert(reset_h > 0.99f);
+
+        // Also verify soft-signal overdub heals partially worn tape even when audio is still present
+        da.set_feedback_norm(0.95f);
+        da.set_record(false);
+        fill_chord(da.line(0).raw(), kSR / 2, f220, 1, 0.30f);
+        da.line(0).finalize_loaded_wav(kSR / 2);
+        da.set_grit_on(true);
+        for (size_t s = 0; s < kSR * 5; s += blk) core.process(in_ptrs, out_ptrs, blk);
+        const float mid_h = da.line(0).disintegrator().mean_health();
+        assert(mid_h < 0.75f);
+
+        da.set_grit_on(false);
+        da.set_record(true);
+        for (size_t i = 0; i < blk; ++i) { zero_l[i] = 0.005f; zero_r[i] = 0.005f; }
+        for (size_t s = 0; s < kSR; s += blk) core.process(in_ptrs, out_ptrs, blk);
+        const float healed_h = da.line(0).disintegrator().mean_health();
+        std::printf("Oxide map restore: eroded=%.3f (rms=%.4f) -> re-record reset=%.3f, mid=%.3f -> soft overdub=%.3f\n",
+                    eroded_h, eroded_r, reset_h, mid_h, healed_h);
+        assert(healed_h > 0.95f);
+        std::printf("[PASS] Oxide health map resets on re-record after silence and heals on soft overdubs.\n");
+    }
+
     std::printf("\nAll spotykach-cosmos DSP verification tests PASSED!\n");
     return 0;
 }
