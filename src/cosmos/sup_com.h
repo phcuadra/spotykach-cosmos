@@ -92,10 +92,9 @@ public:
             gain = 1.0f + gate_fade * comp * (clamped - 1.0f) * 0.65f;
         }
         else {
-            // Soft downward leveling on loud peaks
-            const float over = _wet_env / kTargetLvl;
-            const float reduced = std::pow(over, -0.45f * comp);
-            gain = reduced;
+            // Soft downward leveling on loud peaks (hardware vsqrt, zero libm powf)
+            const float over = _wet_env * (1.0f / kTargetLvl);
+            gain = 1.0f / std::sqrt(1.0f + (over - 1.0f) * 0.87f * comp);
         }
 
         wet.l *= gain;

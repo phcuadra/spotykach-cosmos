@@ -92,6 +92,10 @@ static void AudioCallback(AudioHandle::InputBuffer in,
 
 void AppImpl::Init()
 {
+#ifdef __ARM_ARCH
+    // Enable FPU Flush-to-Zero (FZ) and Default-NaN (DN) to eliminate denormal stalls in decaying tails
+    __set_FPSCR(__get_FPSCR() | (1u << 24) | (1u << 25));
+#endif
     _hw.Init(kSampleRate, kAudioBlockSize);
 
     auto& pool = CosmosSDRAM::pool();

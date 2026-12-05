@@ -1,4 +1,5 @@
 #include "giant_hall.h"
+#include "fast_math.h"
 #include <cmath>
 #include <cstring>
 
@@ -10,6 +11,7 @@ constexpr size_t GiantHall::kTankLen[4];
 namespace {
 inline float clamp01(const float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
 inline float soft_sat(const float x) { return x / (1.0f + 0.12f * x * x); }
+static constexpr float kLfoHz[4] = { 0.13f, 0.19f, 0.23f, 0.31f };
 }
 
 GiantHall::GiantHall():
@@ -20,34 +22,46 @@ _mix_norm    { 0.45f },
 _fb_gain     { 0.85f },
 _damp_coef   { 0.40f },
 _lfo_phase   { 0.0f, 0.27f, 0.59f, 0.83f },
+_lfo_inc     { kLfoHz[0] / 48000.0f, kLfoHz[1] / 48000.0f, kLfoHz[2] / 48000.0f, kLfoHz[3] / 48000.0f },
+_tail_env    { 0.0f },
+_awake       { false },
 _raw_buf     { nullptr }
 {}
 
 void GiantHall::init(const float sample_rate, float* sdram_buf)
 {
     _sample_rate = sample_rate > 1000.0f ? sample_rate : 48000.0f;
+    const float inv_sr = 1.0f / _sample_rate;
+    for (size_t i = 0; i < 4; ++i) {
+        _lfo_inc[i] = kLfoHz[i] * inv_sr;
+    }
     _raw_buf = sdram_buf;
 
-    float* ptr = sdram_buf;
+    // Place 4-stage stereo input diffusers in internal SRAM (zero SDRAM traffic)
+    float* dptr = _diff_sram;
     for (size_t s = 0; s < 4; ++s) {
         for (size_t ch = 0; ch < 2; ++ch) {
-            _diff[s][ch].buf = ptr;
+            _diff[s][ch].buf = dptr;
             _diff[s][ch].len = kDiffLen[s][ch];
             _diff[s][ch].idx = 0;
-            ptr += kDiffLen[s][ch];
+            dptr += kDiffLen[s][ch];
         }
     }
+
+    // Place 4-line stereo FDN tank in external SDRAM
+    float* tptr = sdram_buf;
     for (size_t i = 0; i < 4; ++i) {
         const size_t blen = kTankLen[i] + kTankModPad;
         for (size_t ch = 0; ch < 2; ++ch) {
-            _tank[i][ch].buf = ptr;
-            _tank[i][ch].base_len = kTankLen[i];
+            _tank[i][ch].buf = tptr;
+            _tank[i][ch].base_len_f = static_cast<float>(kTankLen[i]);
+            _tank[i][ch].buf_len_f = static_cast<float>(blen);
             _tank[i][ch].buf_len = blen;
             _tank[i][ch].wr = 0;
             _tank[i][ch].lp = 0.0f;
             _tank[i][ch].dc_x = 0.0f;
             _tank[i][ch].dc_y = 0.0f;
-            ptr += blen;
+            tptr += blen;
         }
     }
 
@@ -57,8 +71,9 @@ void GiantHall::init(const float sample_rate, float* sdram_buf)
 
 void GiantHall::clear()
 {
+    std::memset(_diff_sram, 0, sizeof(_diff_sram));
     if (_raw_buf != nullptr) {
-        std::memset(_raw_buf, 0, kRequiredFloats * sizeof(float));
+        std::memset(_raw_buf, 0, (kRequiredFloats - kDiffTotalFloats) * sizeof(float));
     }
     for (size_t i = 0; i < 4; ++i) {
         for (size_t ch = 0; ch < 2; ++ch) {
@@ -67,6 +82,8 @@ void GiantHall::clear()
             _tank[i][ch].dc_y = 0.0f;
         }
     }
+    _tail_env = 0.0f;
+    _awake = false;
 }
 
 void GiantHall::set_decay(const float norm)
@@ -102,10 +119,17 @@ void GiantHall::process(StereoFrame& inout, const float gate)
     if (_raw_buf == nullptr) return;
 
     const float send = clamp01(gate);
+    if (send > 0.0001f) {
+        _awake = true;
+    }
+    else if (!_awake) {
+        return;
+    }
+
     const float in_l = inout.l * send;
     const float in_r = inout.r * send;
 
-    // 1. 4-stage stereo allpass input diffusion
+    // 1. 4-stage stereo allpass input diffusion (internal SRAM)
     static constexpr float kDiffG[4] = { 0.62f, 0.58f, 0.54f, 0.50f };
     float dl = in_l;
     float dr = in_r;
@@ -114,25 +138,27 @@ void GiantHall::process(StereoFrame& inout, const float gate)
         dr = _diff[s][1].process(dr, kDiffG[s]);
     }
 
-    // 2. Read 4 modulated stereo FDN tank lines
-    static constexpr float kLfoHz[4] = { 0.13f, 0.19f, 0.23f, 0.31f };
+    // 2. Read 4 modulated stereo FDN tank lines (fast polynomial LFO, zero udiv/floorf)
     float tap_l[4];
     float tap_r[4];
 
     for (size_t i = 0; i < 4; ++i) {
-        _lfo_phase[i] += kLfoHz[i] / _sample_rate;
-        if (_lfo_phase[i] >= 1.0f) _lfo_phase[i] -= 1.0f;
-        const float mod = 14.0f * (0.5f * (std::sin(_lfo_phase[i] * 6.2831853f) + 1.0f));
+        float ph = _lfo_phase[i] + _lfo_inc[i];
+        if (ph >= 1.0f) ph -= 1.0f;
+        _lfo_phase[i] = ph;
+        const float mod = 7.0f * (fast_sin_turns(ph) + 1.0f);
 
         for (size_t ch = 0; ch < 2; ++ch) {
             TankLine& tl = _tank[i][ch];
-            const float delay = static_cast<float>(tl.base_len) + (ch == 0 ? mod : (14.0f - mod));
+            const float delay = tl.base_len_f + (ch == 0 ? mod : (14.0f - mod));
             float rpos = static_cast<float>(tl.wr) - delay;
-            while (rpos < 0.0f) rpos += static_cast<float>(tl.buf_len);
-            const size_t i0 = static_cast<size_t>(rpos) % tl.buf_len;
-            const size_t i1 = (i0 + 1 == tl.buf_len) ? 0 : (i0 + 1);
-            const float frac = rpos - std::floor(rpos);
-            float y = tl.buf[i0] + frac * (tl.buf[i1] - tl.buf[i0]);
+            if (rpos < 0.0f) rpos += tl.buf_len_f;
+            size_t i0 = static_cast<size_t>(rpos);
+            if (i0 >= tl.buf_len) i0 = 0;
+            const size_t i1 = (i0 + 1 >= tl.buf_len) ? 0 : (i0 + 1);
+            const float frac = rpos - static_cast<float>(i0);
+            const float a = tl.buf[i0];
+            const float y = a + frac * (tl.buf[i1] - a);
 
             // Gentle HF damping + DC blocker inside tank
             tl.lp += _damp_coef * (y - tl.lp);
@@ -175,6 +201,13 @@ void GiantHall::process(StereoFrame& inout, const float gate)
     // 5. Sum tank taps to stereo wet and blend with dry
     const float wet_l = 0.5f * (tap_l[0] + tap_l[1] - tap_l[2] + tap_l[3]);
     const float wet_r = 0.5f * (tap_r[0] - tap_r[1] + tap_r[2] + tap_r[3]);
+
+    // Track tail energy so GiantHall sleeps cleanly once fully decayed after Flux release
+    const float mag = std::fabs(wet_l) + std::fabs(wet_r) + std::fabs(in_l) + std::fabs(in_r);
+    _tail_env = (mag > _tail_env) ? mag : (_tail_env * 0.9999f + mag * 0.0001f);
+    if (send <= 0.0001f && _tail_env < 1.0e-5f) {
+        _awake = false;
+    }
 
     const float wet_amt = _mix_norm;
     const float dry_amt = 1.0f - 0.5f * wet_amt;

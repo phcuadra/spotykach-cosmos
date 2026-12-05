@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include "nocopy.h"
+#include "fast_math.h"
 
 namespace spotykach {
 
@@ -19,6 +20,7 @@ class ChaoticDrift {
 public:
     ChaoticDrift():
     _sample_rate   { 48000.0f },
+    _inv_sr        { 1.0f / 48000.0f },
     _rate_norm     { 0.30f },
     _depth_norm    { 0.35f },
     _phase         { 0.0f },
@@ -36,6 +38,7 @@ public:
     void init(const float sample_rate, const float seed_x, const float init_phase = 0.0f)
     {
         _sample_rate = sample_rate > 1000.0f ? sample_rate : 48000.0f;
+        _inv_sr = 1.0f / _sample_rate;
         _chaos_x = (seed_x > 0.05f && seed_x < 0.95f) ? seed_x : 0.4137f;
         _chaos_prev = _chaos_x;
         _advance_logistic();
@@ -71,11 +74,11 @@ public:
 
         // Frequency of pan LFO wanders smoothly between 0.45x and 1.85x base_freq
         const float freq = _base_freq_hz * (0.45f + 1.40f * chaos);
-        _phase += freq / _sample_rate;
+        _phase += freq * _inv_sr;
         if (_phase >= 1.0f) _phase -= 1.0f;
 
-        // Fast continuous sine approximation (exact 2*pi*phase)
-        const float s = std::sin(_phase * 6.28318530718f);
+        // Fast continuous polynomial sine (zero libm calls in audio ISR)
+        const float s = fast_sin_turns(_phase);
         _pan = s * _depth_norm;
         _unipolar = 0.5f * (s + 1.0f);
 
@@ -83,7 +86,7 @@ public:
         if (_depth_norm > 0.75f) {
             const float shimmer = (_depth_norm - 0.75f) * 4.0f; // [0..1]
             const float max_samp = 0.0045f * _sample_rate;       // ~216 samples @ 48k
-            _tap_offset = shimmer * shimmer * max_samp * (0.5f * (s + 1.0f));
+            _tap_offset = shimmer * shimmer * max_samp * _unipolar;
         }
         else {
             _tap_offset = 0.0f;
@@ -111,10 +114,11 @@ private:
         _base_freq_hz = 0.015f + 0.535f * r2;
         // Chaos update period: ~28s down to ~3.5s
         const float chaos_hz = 0.035f + 0.25f * r2;
-        _chaos_inc = chaos_hz / _sample_rate;
+        _chaos_inc = chaos_hz * _inv_sr;
     }
 
     float _sample_rate;
+    float _inv_sr;
     float _rate_norm;
     float _depth_norm;
     float _phase;

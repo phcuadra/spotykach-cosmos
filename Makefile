@@ -21,7 +21,7 @@ BOOT_BIN = bootloader-spotykach-v2.bin
 
 C_INCLUDES = -Isrc/ -Ilib/ \
 	-I$(LIBDAISY_DIR)/Middlewares/Patched/ST/STM32_USB_Device_Library/Class/CDC/Inc
-C_USR_FLAGS = -ffast-math -funroll-loops
+C_USER_FLAGS = -ffast-math -funroll-loops
 C_DEFS += -DINFS_LOG_TARGET=daisy::LOGGER_EXTERNAL
 
 LDFLAGS += -Wl,--no-warn-rwx-segments

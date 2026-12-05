@@ -1,4 +1,5 @@
 #include "cosmos_deck.h"
+#include "fast_math.h"
 #include <algorithm>
 #include <cmath>
 
@@ -34,8 +35,10 @@ inline StereoFrame pan_stereo(const StereoFrame& in, const float pan_bipolar)
 {
     // Equal-power stereo balance/panning preserving stereo width while drifting L <-> R
     const float p = clamp01(0.5f * (pan_bipolar + 1.0f)); // 0 = hard L, 0.5 = center, 1 = hard R
-    const float gl = std::cos(p * 1.5707963f) * 1.41421356f;
-    const float gr = std::sin(p * 1.5707963f) * 1.41421356f;
+    float sr = 0.0f, cl = 0.0f;
+    fast_sincos_qturn(p, sr, cl);
+    const float gl = cl * 1.41421356f;
+    const float gr = sr * 1.41421356f;
     // Slight stereo cross-blend at extreme pans so mono-sided signals still sweep across the field
     const float mono = 0.5f * (in.l + in.r);
     const float side_blend = std::fabs(pan_bipolar) * 0.45f;
@@ -134,13 +137,17 @@ void CosmosDeck::set_length_scale(const LengthScale scale)
 
 void CosmosDeck::set_size_norm(const float norm)
 {
-    _size_norm = clamp01(norm);
+    const float c = clamp01(norm);
+    if (std::fabs(c - _size_norm) < 1e-4f) return;
+    _size_norm = c;
     _update_lengths(false);
 }
 
 void CosmosDeck::set_size_mod(const float bipolar)
 {
-    _size_mod = std::fabs(bipolar) < 0.01f ? 0.0f : bipolar;
+    const float v = std::fabs(bipolar) < 0.01f ? 0.0f : bipolar;
+    if (std::fabs(v - _size_mod) < 1e-4f) return;
+    _size_mod = v;
     _update_lengths(false);
 }
 
@@ -199,13 +206,17 @@ void CosmosDeck::set_dry_wet_norm(const float norm)
 
 void CosmosDeck::set_pitch_norm(const float norm)
 {
-    _pitch_norm = clamp01(norm);
+    const float c = clamp01(norm);
+    if (std::fabs(c - _pitch_norm) < 1e-4f) return;
+    _pitch_norm = c;
     _update_speeds();
 }
 
 void CosmosDeck::set_voct_mult(const float mult)
 {
-    _voct_mult = std::clamp(mult, 0.125f, 4.0f);
+    const float clamped = std::clamp(mult, 0.125f, 4.0f);
+    if (std::fabs(clamped - _voct_mult) < 1e-4f) return;
+    _voct_mult = clamped;
     _update_speeds();
 }
 
@@ -407,9 +418,18 @@ void CosmosDeck::route_internal_blur(const StereoFrame& r0,
                                      StereoFrame& fb0,
                                      StereoFrame& fb1)
 {
-    const float blur = effective_blur();
+    route_internal_blur_cs(BlurMatrix::coeff(effective_blur()), r0, r1, fb0, fb1);
+}
+
+void CosmosDeck::route_internal_blur_cs(const BlurMatrix::Coeff& k,
+                                        const StereoFrame& r0,
+                                        const StereoFrame& r1,
+                                        StereoFrame& fb0,
+                                        StereoFrame& fb1)
+{
     if (_grit_mode == GritMode::PhantomBleed) {
         // Line 2 is subsurface donor: stays alive underground and bleeds into Line 1 via Blur x Chaotic Drift
+        const float blur = effective_blur();
         const float bleed = blur * (0.12f + 0.88f * _drift[1].unipolar()) * 0.55f;
         const float keep0 = std::sqrt(std::fmax(0.0f, 1.0f - bleed * bleed));
         fb0.l = r0.l * keep0 + r1.l * bleed;
@@ -418,7 +438,7 @@ void CosmosDeck::route_internal_blur(const StereoFrame& r0,
         fb1 = r1;
     }
     else {
-        BlurMatrix::mix2(blur, r0, r1, fb0, fb1);
+        BlurMatrix::mix2_cs(k, r0, r1, fb0, fb1);
     }
 }
 
@@ -469,7 +489,13 @@ StereoFrame CosmosDeck::render_output(const StereoFrame& r0,
 
     // Smoothly silence Line 2 from direct output when in PhantomBleed mode
     const float line2_vis = _phantom_out_smooth.process(_grit_mode == GritMode::PhantomBleed ? 0.0f : 1.0f);
-    const float norm_gain = (line2_vis > 0.01f) ? (1.0f / std::sqrt(1.0f + line2_vis * line2_vis)) : 1.0f;
+    float norm_gain = 1.0f;
+    if (line2_vis >= 0.999f) {
+        norm_gain = 0.70710678f;
+    }
+    else if (line2_vis > 0.01f) {
+        norm_gain = 1.0f / std::sqrt(1.0f + line2_vis * line2_vis);
+    }
 
     StereoFrame wet {
         (p0.l + p1.l * line2_vis) * norm_gain,

@@ -82,9 +82,11 @@ _dust_lp_l      { 0.0f },
 _dust_lp_r      { 0.0f },
 _activity       { 0.0f },
 _active_flake   { 0.0f },
-_rng_state      { 0x6D2B79F5u },
-_tape_seed_l    { 0x1F83D9ABu },
-_tape_seed_r    { 0x5BE0CD19u }
+_rng_state              { 0x6D2B79F5u },
+_tape_seed_l            { 0x1F83D9ABu },
+_tape_seed_r            { 0x5BE0CD19u },
+_cached_loop_len        { 0 },
+_cached_bins_per_frame  { 0.0f }
 {
     _health.fill(1.0f);
     _apply();
@@ -175,10 +177,16 @@ float Disintegrate::health_at(const float norm_pos) const
 void Disintegrate::restore_health_at(const size_t loop_len, const int32_t idx, const float amount)
 {
     if (loop_len < 8 || amount <= 0.0001f) return;
+    if (loop_len != _cached_loop_len) {
+        _cached_loop_len = loop_len;
+        _cached_bins_per_frame = static_cast<float>(kHealthBins) / static_cast<float>(loop_len);
+    }
     const int32_t size = static_cast<int32_t>(loop_len);
-    int32_t i0 = idx % size;
-    if (i0 < 0) i0 += size;
-    const size_t bin = (static_cast<size_t>(i0) * kHealthBins) / loop_len;
+    int32_t i0 = idx;
+    if (i0 >= size) { i0 -= size; if (i0 >= size) i0 %= size; }
+    else if (i0 < 0) { i0 += size; if (i0 < 0) { i0 %= size; if (i0 < 0) i0 += size; } }
+
+    const size_t bin = static_cast<size_t>(static_cast<float>(i0) * _cached_bins_per_frame);
     if (bin < kHealthBins) {
         const float c = fast_clamp(amount * 0.04f, 0.0f, 1.0f);
         _health[bin] += c * (1.0f - _health[bin]);
@@ -200,10 +208,16 @@ void Disintegrate::erode_frame(StereoFrame* buf,
         return;
     }
 
+    if (loop_len != _cached_loop_len) {
+        _cached_loop_len = loop_len;
+        _cached_bins_per_frame = static_cast<float>(kHealthBins) / static_cast<float>(loop_len);
+    }
+
     const float eff_rate = fast_clamp(_rate * rate_scale, 0.0f, 1.5f);
     const int32_t size = static_cast<int32_t>(loop_len);
-    int32_t i0 = idx % size;
-    if (i0 < 0) i0 += size;
+    int32_t i0 = idx;
+    if (i0 >= size) { i0 -= size; if (i0 >= size) i0 %= size; }
+    else if (i0 < 0) { i0 += size; if (i0 < 0) { i0 %= size; if (i0 < 0) i0 += size; } }
 
     float xl = buf[i0].l;
     float xr = buf[i0].r;
@@ -286,13 +300,12 @@ void Disintegrate::erode_frame(StereoFrame* buf,
     xl *= (1.0f - loss_l);
     xr *= (1.0f - loss_r);
 
-    // Update cumulative 256-bin oxide health map (normalized by bin sample count so every pass updates accurately)
-    const size_t bin = (static_cast<size_t>(i0) * kHealthBins) / loop_len;
+    // Update cumulative 256-bin oxide health map (cached reciprocal, zero udiv/vdiv)
+    const size_t bin = static_cast<size_t>(static_cast<float>(i0) * _cached_bins_per_frame);
     if (bin < kHealthBins) {
-        const float samples_per_bin = static_cast<float>(loop_len) / static_cast<float>(kHealthBins);
         const float loss_avg = 0.5f * (loss_l + loss_r);
         // Each full pass over the bin scales _health[bin] by ~(1 - loss_avg)
-        const float step_decay = loss_avg / std::fmax(samples_per_bin, 1.0f);
+        const float step_decay = loss_avg * (_cached_bins_per_frame < 1.0f ? _cached_bins_per_frame : 1.0f);
         _health[bin] = std::fmax(0.0f, _health[bin] * (1.0f - step_decay));
     }
 

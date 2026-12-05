@@ -1,4 +1,5 @@
 #include "cosmos_core.h"
+#include "fast_math.h"
 #include <algorithm>
 #include <cmath>
 
@@ -61,6 +62,17 @@ void CosmosCore::process(const float* const* in, float** out, const size_t size)
     auto& deck_a = _decks[0];
     auto& deck_b = _decks[1];
 
+    // Precompute strictly unitary BlurMatrix rotation coefficients once per audio block
+    const float ba = deck_a.effective_blur();
+    const float bb = deck_b.effective_blur();
+    const float bc = 0.5f * (ba + bb);
+    const BlurMatrix::Coeff ka = BlurMatrix::coeff(ba);
+    const BlurMatrix::Coeff kb = BlurMatrix::coeff(bb);
+    const BlurMatrix::Coeff kc = (_coupling == CouplingMode::Coupled4Line)
+                                     ? BlurMatrix::coeff(bc)
+                                     : BlurMatrix::Coeff { 1.0f, 0.0f };
+    const float xf_target = clamp01(_xfade_norm + _xfade_mod);
+
     for (size_t i = 0; i < size; ++i) {
         const StereoFrame dry { in[0][i], in[1][i] };
 
@@ -72,14 +84,10 @@ void CosmosCore::process(const float* const* in, float** out, const size_t size)
         // 2. Compute Blur cross-feedback routing
         StereoFrame fb_a0, fb_a1, fb_b0, fb_b1;
         if (_coupling == CouplingMode::Coupled4Line) {
-            const float ba = deck_a.effective_blur();
-            const float bb = deck_b.effective_blur();
-            const float bc = 0.5f * (ba + bb);
-
             if (deck_b.is_muted()) {
                 // Cross-deck Phantom Donor: muted Deck B silently bleeds into Deck A via Blur x Drift
-                deck_a.route_internal_blur(a0, a1, fb_a0, fb_a1);
-                deck_b.route_internal_blur(b0, b1, fb_b0, fb_b1);
+                deck_a.route_internal_blur_cs(ka, a0, a1, fb_a0, fb_a1);
+                deck_b.route_internal_blur_cs(kb, b0, b1, fb_b0, fb_b1);
                 const float bleed = bc * (0.15f + 0.85f * deck_b.drift_visual()) * 0.50f;
                 const float keep = std::sqrt(std::fmax(0.0f, 1.0f - bleed * bleed));
                 fb_a0.l = fb_a0.l * keep + b0.l * bleed;
@@ -89,12 +97,12 @@ void CosmosCore::process(const float* const* in, float** out, const size_t size)
             }
             else {
                 // Strictly unitary 4x4 Givens-Hadamard butterfly across all 4 lines
-                BlurMatrix::mix4(ba, bb, bc, a0, a1, b0, b1, fb_a0, fb_a1, fb_b0, fb_b1);
+                BlurMatrix::mix4_cs(ka, kb, kc, a0, a1, b0, b1, fb_a0, fb_a1, fb_b0, fb_b1);
             }
         }
         else {
-            deck_a.route_internal_blur(a0, a1, fb_a0, fb_a1);
-            deck_b.route_internal_blur(b0, b1, fb_b0, fb_b1);
+            deck_a.route_internal_blur_cs(ka, a0, a1, fb_a0, fb_a1);
+            deck_b.route_internal_blur_cs(kb, b0, b1, fb_b0, fb_b1);
         }
 
         // 3. Advance playheads and write feedback + destructive Disintegration + live recording
@@ -106,7 +114,7 @@ void CosmosCore::process(const float* const* in, float** out, const size_t size)
         const StereoFrame out_b = deck_b.render_output(b0, b1, dry);
 
         // 5. Master crossfade or Palimpsest Oxide-Gate VCA mix
-        const float xf = _xfade_smooth.process(clamp01(_xfade_norm + _xfade_mod));
+        const float xf = _xfade_smooth.process(xf_target);
         StereoFrame mix { 0.0f, 0.0f };
 
         if (_coupling == CouplingMode::Palimpsest) {
@@ -136,9 +144,9 @@ void CosmosCore::process(const float* const* in, float** out, const size_t size)
         }
         else {
             _palimpsest_vca = _palimpsest_smooth.process(0.0f);
-            // Equal-power stereo crossfade between Deck A and Deck B
-            const float ga = std::cos(xf * 1.5707963f);
-            const float gb = std::sin(xf * 1.5707963f);
+            // Equal-power stereo crossfade between Deck A and Deck B (zero libm sinf/cosf)
+            float gb = 0.0f, ga = 1.0f;
+            fast_sincos_qturn(xf, gb, ga);
             mix.l = out_a.l * ga + out_b.l * gb;
             mix.r = out_a.r * ga + out_b.r * gb;
         }

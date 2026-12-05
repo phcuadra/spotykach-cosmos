@@ -92,6 +92,9 @@ private:
     uint32_t _tape_seed_l;
     uint32_t _tape_seed_r;
 
+    size_t   _cached_loop_len;
+    float    _cached_bins_per_frame;
+
     std::array<float, kHealthBins> _health;
 };
 

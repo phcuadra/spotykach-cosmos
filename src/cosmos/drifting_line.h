@@ -71,7 +71,7 @@ public:
 private:
     NOCOPY(DriftingLine)
 
-    StereoFrame _read_at(const double pos, const size_t len) const;
+    StereoFrame _read_at(const int32_t pos_int, const float pos_frac, const size_t len) const;
     void _write_frame_at(const int32_t idx,
                          const StereoFrame& fb_only,
                          const StereoFrame& rec_in,
@@ -80,6 +80,7 @@ private:
                          const float disintegrate_rate_scale,
                          const bool drive_only);
     void _start_xfade();
+    void _update_len_cache();
 
     static constexpr int32_t kXfadeSamples = 1920; // 40 ms @ 48 kHz
 
@@ -87,15 +88,19 @@ private:
     size_t       _capacity;
     size_t       _len;
     size_t       _target_len;
+    float        _inv_len;
+    float        _bins_per_frame;
     float        _sample_rate;
 
-    double       _pos;
+    int32_t      _pos_int;
+    float        _pos_frac;
     int32_t      _last_int;
     float        _speed;
     bool         _reverse;
 
     // Outgoing crossfade tap (for click-free reverse & length switches)
-    double       _old_pos;
+    int32_t      _old_pos_int;
+    float        _old_pos_frac;
     size_t       _old_len;
     bool         _old_reverse;
     int32_t      _xfade_rem;
@@ -112,6 +117,7 @@ private:
     float        _hp_y_l;
     float        _hp_x_r;
     float        _hp_y_r;
+    uint8_t      _rms_decim;
 
     Disintegrate _disintegrator;
     std::array<float, kRingBins> _bin_rms;

@@ -29,41 +29,74 @@ inline size_t gcd_sz(size_t a, size_t b)
     return a;
 }
 
-inline double wrap_pos(double p, const size_t len)
+inline int32_t wrap_idx(int32_t idx, const int32_t len)
 {
-    const double dlen = static_cast<double>(len);
-    while (p >= dlen) p -= dlen;
-    while (p < 0.0) p += dlen;
-    return p;
+    if (idx >= len) {
+        idx -= len;
+        if (idx >= len) idx %= len;
+    }
+    else if (idx < 0) {
+        idx += len;
+        if (idx < 0) {
+            idx %= len;
+            if (idx < 0) idx += len;
+        }
+    }
+    return idx;
+}
+
+inline void advance_phase(int32_t& pos_int, float& pos_frac, const float step, const int32_t len)
+{
+    float f = pos_frac + step;
+    int32_t si = static_cast<int32_t>(f);
+    f -= static_cast<float>(si);
+    if (f < 0.0f) {
+        f += 1.0f;
+        --si;
+    }
+    pos_int = wrap_idx(pos_int + si, len);
+    pos_frac = f;
 }
 
 } // namespace
 
 DriftingLine::DriftingLine():
-_buf          { nullptr },
-_capacity     { 0 },
-_len          { kMinLineFrames },
-_target_len   { kMinLineFrames },
-_sample_rate  { 48000.0f },
-_pos          { 0.0 },
-_last_int     { 0 },
-_speed        { 1.0f },
-_reverse      { false },
-_old_pos      { 0.0 },
-_old_len      { kMinLineFrames },
-_old_reverse  { false },
-_xfade_rem    { 0 },
-_acc_fb       { 0.0f, 0.0f },
-_acc_rec      { 0.0f, 0.0f },
-_acc_rec_gate { 0.0f },
-_acc_erase    { 1.0f },
-_acc_count    { 0 },
-_hp_x_l       { 0.0f },
-_hp_y_l       { 0.0f },
-_hp_x_r       { 0.0f },
-_hp_y_r       { 0.0f }
+_buf            { nullptr },
+_capacity       { 0 },
+_len            { kMinLineFrames },
+_target_len     { kMinLineFrames },
+_inv_len        { 1.0f / static_cast<float>(kMinLineFrames) },
+_bins_per_frame { static_cast<float>(kRingBins) / static_cast<float>(kMinLineFrames) },
+_sample_rate    { 48000.0f },
+_pos_int        { 0 },
+_pos_frac       { 0.0f },
+_last_int       { 0 },
+_speed          { 1.0f },
+_reverse        { false },
+_old_pos_int    { 0 },
+_old_pos_frac   { 0.0f },
+_old_len        { kMinLineFrames },
+_old_reverse    { false },
+_xfade_rem      { 0 },
+_acc_fb         { 0.0f, 0.0f },
+_acc_rec        { 0.0f, 0.0f },
+_acc_rec_gate   { 0.0f },
+_acc_erase      { 1.0f },
+_acc_count      { 0 },
+_hp_x_l         { 0.0f },
+_hp_y_l         { 0.0f },
+_hp_x_r         { 0.0f },
+_hp_y_r         { 0.0f },
+_rms_decim      { 0 }
 {
     _bin_rms.fill(0.0f);
+}
+
+void DriftingLine::_update_len_cache()
+{
+    const float lf = (_len > 0) ? static_cast<float>(_len) : 1.0f;
+    _inv_len = 1.0f / lf;
+    _bins_per_frame = static_cast<float>(kRingBins) * _inv_len;
 }
 
 void DriftingLine::init(StereoFrame* buf, const size_t capacity, const float sample_rate, const uint32_t seed_salt)
@@ -73,6 +106,7 @@ void DriftingLine::init(StereoFrame* buf, const size_t capacity, const float sam
     _sample_rate = sample_rate > 1000.0f ? sample_rate : 48000.0f;
     _len = std::min(capacity, static_cast<size_t>(48000 * 4));
     _target_len = _len;
+    _update_len_cache();
     _disintegrator.init(_sample_rate, seed_salt);
     clear();
 }
@@ -82,7 +116,8 @@ void DriftingLine::clear()
     if (_buf != nullptr && _capacity > 0) {
         std::memset(_buf, 0, _capacity * sizeof(StereoFrame));
     }
-    _pos = 0.0;
+    _pos_int = 0;
+    _pos_frac = 0.0f;
     _last_int = 0;
     _xfade_rem = 0;
     _acc_fb = { 0.0f, 0.0f };
@@ -91,13 +126,15 @@ void DriftingLine::clear()
     _acc_erase = 1.0f;
     _acc_count = 0;
     _hp_x_l = _hp_y_l = _hp_x_r = _hp_y_r = 0.0f;
+    _rms_decim = 0;
     _bin_rms.fill(0.0f);
     _disintegrator.reset_tape();
 }
 
 void DriftingLine::_start_xfade()
 {
-    _old_pos = _pos;
+    _old_pos_int = _pos_int;
+    _old_pos_frac = _pos_frac;
     _old_len = _len;
     _old_reverse = _reverse;
     _xfade_rem = kXfadeSamples;
@@ -111,8 +148,9 @@ void DriftingLine::set_length(const size_t new_len, const bool hard)
     _target_len = clamped;
     if (hard) {
         _len = clamped;
-        _pos = wrap_pos(_pos, _len);
-        _last_int = static_cast<int32_t>(_pos);
+        _update_len_cache();
+        _pos_int = wrap_idx(_pos_int, static_cast<int32_t>(_len));
+        _last_int = _pos_int;
         _xfade_rem = 0;
         return;
     }
@@ -120,8 +158,9 @@ void DriftingLine::set_length(const size_t new_len, const bool hard)
     if (clamped != _len) {
         _start_xfade();
         _len = clamped;
-        _pos = wrap_pos(_pos, _len);
-        _last_int = static_cast<int32_t>(_pos);
+        _update_len_cache();
+        _pos_int = wrap_idx(_pos_int, static_cast<int32_t>(_len));
+        _last_int = _pos_int;
     }
 }
 
@@ -140,23 +179,22 @@ void DriftingLine::set_reverse(const bool rev)
 float DriftingLine::norm_pos() const
 {
     if (_len == 0) return 0.0f;
-    return static_cast<float>(_pos / static_cast<double>(_len));
+    return (static_cast<float>(_pos_int) + _pos_frac) * _inv_len;
 }
 
-StereoFrame DriftingLine::_read_at(const double pos, const size_t len) const
+StereoFrame DriftingLine::_read_at(const int32_t pos_int, const float pos_frac, const size_t len) const
 {
     if (_buf == nullptr || len < 2) return { 0.0f, 0.0f };
 
-    const double wp = wrap_pos(pos, len);
-    const size_t i0 = static_cast<size_t>(wp) % len;
-    const size_t i1 = (i0 + 1 == len) ? 0 : (i0 + 1);
-    const float frac = static_cast<float>(wp - std::floor(wp));
+    const int32_t len_i = static_cast<int32_t>(len);
+    const int32_t i0 = wrap_idx(pos_int, len_i);
+    const int32_t i1 = (i0 + 1 == len_i) ? 0 : (i0 + 1);
 
     const StereoFrame& a = _buf[i0];
     const StereoFrame& b = _buf[i1];
     return {
-        a.l + frac * (b.l - a.l),
-        a.r + frac * (b.r - a.r)
+        a.l + pos_frac * (b.l - a.l),
+        a.r + pos_frac * (b.r - a.r)
     };
 }
 
@@ -164,21 +202,26 @@ StereoFrame DriftingLine::read(const float micro_tap_offset)
 {
     if (_buf == nullptr || _len < 2) return { 0.0f, 0.0f };
 
-    const double read_p = _reverse ? (_pos + static_cast<double>(micro_tap_offset))
-                                   : (_pos - static_cast<double>(micro_tap_offset));
-    StereoFrame curr = _read_at(read_p, _len);
+    int32_t read_int = _pos_int;
+    float read_frac = _pos_frac;
+    if (micro_tap_offset != 0.0f) {
+        const float signed_off = _reverse ? micro_tap_offset : -micro_tap_offset;
+        advance_phase(read_int, read_frac, signed_off, static_cast<int32_t>(_len));
+    }
+    StereoFrame curr = _read_at(read_int, read_frac, _len);
 
     if (_xfade_rem > 0) {
-        const float t = 1.0f - static_cast<float>(_xfade_rem) / static_cast<float>(kXfadeSamples);
-        // Smooth equal-power-ish cosine curve (Hann)
-        const float w_new = 0.5f - 0.5f * std::cos(t * 3.14159265f);
+        const float t = 1.0f - static_cast<float>(_xfade_rem) * (1.0f / static_cast<float>(kXfadeSamples));
+        // C1 smoothstep curve (zero libm cosf)
+        const float w_new = t * t * (3.0f - 2.0f * t);
         const float w_old = 1.0f - w_new;
 
-        const StereoFrame old_s = _read_at(_old_pos, _old_len);
+        const StereoFrame old_s = _read_at(_old_pos_int, _old_pos_frac, _old_len);
         curr.l = curr.l * w_new + old_s.l * w_old;
         curr.r = curr.r * w_new + old_s.r * w_old;
 
-        _old_pos = wrap_pos(_old_pos + (_old_reverse ? -static_cast<double>(_speed) : static_cast<double>(_speed)), _old_len);
+        const float old_step = _old_reverse ? -_speed : _speed;
+        advance_phase(_old_pos_int, _old_pos_frac, old_step, static_cast<int32_t>(_old_len));
         --_xfade_rem;
     }
 
@@ -194,8 +237,7 @@ void DriftingLine::_write_frame_at(const int32_t idx,
                                    const bool drive_only)
 {
     const int32_t size = static_cast<int32_t>(_len);
-    int32_t i0 = idx % size;
-    if (i0 < 0) i0 += size;
+    const int32_t i0 = wrap_idx(idx, size);
 
     // Gentle feedback DC / sub-mud 1-pole HPF (~30 Hz @ 48 kHz: R = 0.996) + soft peak guard
     static constexpr float kHpR = 0.996f;
@@ -234,11 +276,13 @@ void DriftingLine::_write_frame_at(const int32_t idx,
         }
     }
 
-    // 4. Update 32-bin live RMS energy map for the LED ring
-    const size_t bin = (static_cast<size_t>(i0) * kRingBins) / _len;
-    if (bin < kRingBins) {
-        const float mag = 0.5f * (std::fabs(_buf[i0].l) + std::fabs(_buf[i0].r));
-        _bin_rms[bin] += 0.004f * (mag - _bin_rms[bin]);
+    // 4. Update 32-bin live RMS energy map for the LED ring (decimated 1:8, multiply-based bin)
+    if ((++_rms_decim & 7u) == 0u) {
+        const size_t bin = static_cast<size_t>(static_cast<float>(i0) * _bins_per_frame);
+        if (bin < kRingBins) {
+            const float mag = 0.5f * (std::fabs(_buf[i0].l) + std::fabs(_buf[i0].r));
+            _bin_rms[bin] += 0.032f * (mag - _bin_rms[bin]);
+        }
     }
 }
 
@@ -252,14 +296,37 @@ void DriftingLine::advance_and_write(const StereoFrame& fb_only,
 {
     if (_buf == nullptr || _len < 8) return;
 
-    const double step = _reverse ? -static_cast<double>(_speed) : static_cast<double>(_speed);
-    const double next_pos = wrap_pos(_pos + step, _len);
-    const int32_t curr_int = static_cast<int32_t>(next_pos);
+    const int32_t size = static_cast<int32_t>(_len);
+    const float step = _reverse ? -_speed : _speed;
+    int32_t next_int = _pos_int;
+    float next_frac = _pos_frac;
+    advance_phase(next_int, next_frac, step, size);
 
     if (frozen) {
-        _pos = next_pos;
-        _last_int = curr_int;
+        _pos_int = next_int;
+        _pos_frac = next_frac;
+        _last_int = next_int;
         _acc_count = 0;
+        return;
+    }
+
+    int32_t delta = 0;
+    if (!_reverse) {
+        delta = next_int - _last_int;
+        if (delta < 0) delta += size;
+    }
+    else {
+        delta = _last_int - next_int;
+        if (delta < 0) delta += size;
+    }
+
+    static constexpr int32_t kMaxStep = 8;
+    if (_acc_count == 0 && delta == 1) {
+        // Common 1.0x fast path: write directly without accumulator overhead or vdiv
+        _write_frame_at(_last_int, fb_only, rec_in, rec_gate, erase_mult, disintegrate_rate_scale, drive_only);
+        _pos_int = next_int;
+        _pos_frac = next_frac;
+        _last_int = next_int;
         return;
     }
 
@@ -272,20 +339,8 @@ void DriftingLine::advance_and_write(const StereoFrame& fb_only,
     _acc_erase += erase_mult;
     ++_acc_count;
 
-    const int32_t size = static_cast<int32_t>(_len);
-    int32_t delta = 0;
-    if (!_reverse) {
-        delta = curr_int - _last_int;
-        if (delta < 0) delta += size;
-    }
-    else {
-        delta = _last_int - curr_int;
-        if (delta < 0) delta += size;
-    }
-
-    static constexpr int32_t kMaxStep = 8;
     if (delta > 0 && delta <= kMaxStep) {
-        const float inv_n = 1.0f / static_cast<float>(_acc_count);
+        const float inv_n = (_acc_count == 1) ? 1.0f : (1.0f / static_cast<float>(_acc_count));
         const StereoFrame avg_fb { _acc_fb.l * inv_n, _acc_fb.r * inv_n };
         const StereoFrame avg_rec { _acc_rec.l * inv_n, _acc_rec.r * inv_n };
         const float avg_rg = _acc_rec_gate * inv_n;
@@ -321,8 +376,9 @@ void DriftingLine::advance_and_write(const StereoFrame& fb_only,
         _acc_count = 0;
     }
 
-    _pos = next_pos;
-    _last_int = curr_int;
+    _pos_int = next_int;
+    _pos_frac = next_frac;
+    _last_int = next_int;
 }
 
 void DriftingLine::finalize_loaded_wav(const size_t loaded_frames)
@@ -346,7 +402,8 @@ void DriftingLine::finalize_loaded_wav(const size_t loaded_frames)
     }
 
     set_length(len, true);
-    _pos = 0.0;
+    _pos_int = 0;
+    _pos_frac = 0.0f;
     _last_int = 0;
     _disintegrator.reset_tape();
     recompute_bin_rms();
@@ -390,8 +447,10 @@ void DriftingLine::seed_coprime_copy_from(const DriftingLine& src)
 
     set_length(l2, true);
     // Start Line 2 slightly phase-offset (~37% into its loop) so stereo drift is immediate
-    _pos = static_cast<double>(l2) * 0.37;
-    _last_int = static_cast<int32_t>(_pos);
+    const double start_p = static_cast<double>(l2) * 0.37;
+    _pos_int = static_cast<int32_t>(start_p);
+    _pos_frac = static_cast<float>(start_p - static_cast<double>(_pos_int));
+    _last_int = _pos_int;
     _disintegrator.reset_tape();
     recompute_bin_rms();
 }

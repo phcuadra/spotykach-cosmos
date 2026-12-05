@@ -17,11 +17,13 @@ static StereoFrame DSY_SDRAM_BSS ALIGN32K _line_buf_1[aligned32k(kMaxLineFrames)
 static StereoFrame DSY_SDRAM_BSS ALIGN32K _line_buf_2[aligned32k(kMaxLineFrames)];
 static StereoFrame DSY_SDRAM_BSS ALIGN32K _line_buf_3[aligned32k(kMaxLineFrames)];
 
+// Stagger buffer bases by 256 bytes (8 cache lines / 8 distinct L1 D-cache sets) inside the
+// 32K-overallocated arrays so the 4 lines + 2 reverb tanks never alias onto L1 D-cache Set 0.
 static StereoFrame* _line_bufs[kTotalLines] = {
-    _line_buf_0,
-    _line_buf_1,
-    _line_buf_2,
-    _line_buf_3
+    _line_buf_0 + 32 * 0,
+    _line_buf_1 + 32 * 1,
+    _line_buf_2 + 32 * 2,
+    _line_buf_3 + 32 * 3
 };
 
 // 2 x GiantHall reverb tanks (~256 KB each)
@@ -29,8 +31,8 @@ static float DSY_SDRAM_BSS ALIGN32K _hall_buf_a[aligned32k(GiantHall::kRequiredF
 static float DSY_SDRAM_BSS ALIGN32K _hall_buf_b[aligned32k(GiantHall::kRequiredFloats)];
 
 static float* _hall_bufs[kDecksCount] = {
-    _hall_buf_a,
-    _hall_buf_b
+    _hall_buf_a + 64 * 4,
+    _hall_buf_b + 64 * 5
 };
 
 // SD card chunk buffer & unused cue scratch
@@ -39,12 +41,8 @@ static size_t  DSY_SDRAM_BSS ALIGN32 _cue_scratch[kMaxSlicePointCount];
 
 CosmosSDRAM::CosmosSDRAM()
 {
-    for (size_t i = 0; i < kTotalLines; ++i) {
-        std::memset(_line_bufs[i], 0, kMaxLineFrames * sizeof(StereoFrame));
-    }
-    for (size_t d = 0; d < kDecksCount; ++d) {
-        std::memset(_hall_bufs[d], 0, GiantHall::kRequiredFloats * sizeof(float));
-    }
+    // DriftingLine::init() and GiantHall::init() zero their assigned buffers on startup;
+    // avoid zeroing 31 MB of SDRAM twice at boot.
 }
 
 StereoFrame* CosmosSDRAM::line_buffer(const size_t idx) const

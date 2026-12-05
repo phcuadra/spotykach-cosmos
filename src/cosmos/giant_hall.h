@@ -32,8 +32,11 @@ public:
     static constexpr size_t kTankLen[4] = { 4813, 6131, 7919, 10243 };
     static constexpr size_t kTankModPad = 64;
 
+    static constexpr size_t kDiffTotalFloats =
+        (149 + 157 + 211 + 223 + 353 + 367 + 521 + 541); // 2,522 floats (~10 KB in internal SRAM)
+
     static constexpr size_t kRequiredFloats =
-        (149 + 157 + 211 + 223 + 353 + 367 + 521 + 541) +
+        kDiffTotalFloats +
         ((4813 + 6131 + 7919 + 10243) + 4 * kTankModPad) * 2; // ~61,246 floats (~245 KB!)
 
     GiantHall();
@@ -73,7 +76,8 @@ private:
 
     struct TankLine {
         float* buf { nullptr };
-        size_t base_len { 1 };
+        float  base_len_f { 1.0f };
+        float  buf_len_f { 1.0f };
         size_t buf_len { 1 };
         size_t wr { 0 };
         float lp { 0.0f };
@@ -89,7 +93,11 @@ private:
     float _fb_gain;
     float _damp_coef;
     float _lfo_phase[4];
+    float _lfo_inc[4];
+    float _tail_env;
+    bool  _awake;
 
+    float    _diff_sram[kDiffTotalFloats];
     Allpass  _diff[4][2];
     TankLine _tank[4][2];
     float*   _raw_buf;

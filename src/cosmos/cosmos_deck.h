@@ -130,6 +130,7 @@ public:
     // Split per-sample stages (orchestrated by CosmosCore so 4x4 coupled Blur works seamlessly)
     void read_lines(StereoFrame& out0, StereoFrame& out1);
     void route_internal_blur(const StereoFrame& r0, const StereoFrame& r1, StereoFrame& fb0, StereoFrame& fb1);
+    void route_internal_blur_cs(const BlurMatrix::Coeff& k, const StereoFrame& r0, const StereoFrame& r1, StereoFrame& fb0, StereoFrame& fb1);
     void write_lines(const StereoFrame& fb_in0, const StereoFrame& fb_in1, const StereoFrame& dry_in, const bool frozen);
     StereoFrame render_output(const StereoFrame& r0, const StereoFrame& r1, const StereoFrame& dry_in);
 
