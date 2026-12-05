@@ -28,26 +28,28 @@ public:
         { 521, 541 }
     };
 
-    // Prime long tank lines (~100 ms, 128 ms, 165 ms, 213 ms @ 48 kHz)
-    static constexpr size_t kTankLen[4] = { 4813, 6131, 7919, 10243 };
+    // Dense Lexicon-style prime tank lines (~47 ms, 61 ms, 76 ms, 94 ms @ 48 kHz)
+    // Eliminates slapback delay-tap artifacts and fits both decks in on-chip RAM_D2CACHE (zero SDRAM traffic)
+    static constexpr size_t kTankLen[4] = { 2267, 2909, 3671, 4517 };
     static constexpr size_t kTankModPad = 64;
 
     static constexpr size_t kDiffTotalFloats =
         (149 + 157 + 211 + 223 + 353 + 367 + 521 + 541); // 2,522 floats (~10 KB in internal SRAM)
 
-    static constexpr size_t kRequiredFloats =
-        kDiffTotalFloats +
-        ((4813 + 6131 + 7919 + 10243) + 4 * kTankModPad) * 2; // ~61,246 floats (~245 KB!)
+    static constexpr size_t kTankTotalFloats =
+        ((2267 + 2909 + 3671 + 4517) + 4 * kTankModPad) * 2; // 27,240 floats (~106.4 KB/deck in RAM_D2CACHE)
+
+    static constexpr size_t kRequiredFloats = kTankTotalFloats;
 
     GiantHall();
     ~GiantHall() = default;
 
-    void init(const float sample_rate, float* sdram_buf);
+    void init(const float sample_rate, float* tank_buf);
     void clear();
 
     void set_decay(const float norm);   // Pitch knob: 0..1 (short room -> giant hall)
     void set_damping(const float norm); // Pos knob:   0..1 (bright shimmer -> dark cavern)
-    void set_mix(const float norm);     // SOS knob:   0..1
+    void set_mix(const float norm);     // Mix knob:   0..1
 
     float decay() const { return _decay_norm; }
     float damping() const { return _damp_norm; }
@@ -95,6 +97,7 @@ private:
     float _lfo_phase[4];
     float _lfo_inc[4];
     float _tail_env;
+    float _dry_dip;
     bool  _awake;
 
     float    _diff_sram[kDiffTotalFloats];

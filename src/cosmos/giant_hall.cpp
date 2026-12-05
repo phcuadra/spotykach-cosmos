@@ -10,7 +10,12 @@ constexpr size_t GiantHall::kTankLen[4];
 
 namespace {
 inline float clamp01(const float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
-inline float soft_sat(const float x) { return x / (1.0f + 0.12f * x * x); }
+inline float soft_sat(float x)
+{
+    if (x > 1.5f) x = 1.5f;
+    else if (x < -1.5f) x = -1.5f;
+    return x * (1.0f - 0.066f * x * x);
+}
 static constexpr float kLfoHz[4] = { 0.13f, 0.19f, 0.23f, 0.31f };
 }
 
@@ -19,25 +24,26 @@ _sample_rate { 48000.0f },
 _decay_norm  { 0.65f },
 _damp_norm   { 0.45f },
 _mix_norm    { 0.45f },
-_fb_gain     { 0.85f },
+_fb_gain     { 0.88f },
 _damp_coef   { 0.40f },
 _lfo_phase   { 0.0f, 0.27f, 0.59f, 0.83f },
 _lfo_inc     { kLfoHz[0] / 48000.0f, kLfoHz[1] / 48000.0f, kLfoHz[2] / 48000.0f, kLfoHz[3] / 48000.0f },
 _tail_env    { 0.0f },
+_dry_dip     { 0.0f },
 _awake       { false },
 _raw_buf     { nullptr }
 {}
 
-void GiantHall::init(const float sample_rate, float* sdram_buf)
+void GiantHall::init(const float sample_rate, float* tank_buf)
 {
     _sample_rate = sample_rate > 1000.0f ? sample_rate : 48000.0f;
     const float inv_sr = 1.0f / _sample_rate;
     for (size_t i = 0; i < 4; ++i) {
         _lfo_inc[i] = kLfoHz[i] * inv_sr;
     }
-    _raw_buf = sdram_buf;
+    _raw_buf = tank_buf;
 
-    // Place 4-stage stereo input diffusers in internal SRAM (zero SDRAM traffic)
+    // Place 4-stage stereo input diffusers in internal SRAM
     float* dptr = _diff_sram;
     for (size_t s = 0; s < 4; ++s) {
         for (size_t ch = 0; ch < 2; ++ch) {
@@ -48,8 +54,8 @@ void GiantHall::init(const float sample_rate, float* sdram_buf)
         }
     }
 
-    // Place 4-line stereo FDN tank in external SDRAM
-    float* tptr = sdram_buf;
+    // Place 4-line stereo FDN tank in on-chip RAM_D2CACHE (zero external SDRAM traffic)
+    float* tptr = tank_buf;
     for (size_t i = 0; i < 4; ++i) {
         const size_t blen = kTankLen[i] + kTankModPad;
         for (size_t ch = 0; ch < 2; ++ch) {
@@ -73,7 +79,7 @@ void GiantHall::clear()
 {
     std::memset(_diff_sram, 0, sizeof(_diff_sram));
     if (_raw_buf != nullptr) {
-        std::memset(_raw_buf, 0, (kRequiredFloats - kDiffTotalFloats) * sizeof(float));
+        std::memset(_raw_buf, 0, kTankTotalFloats * sizeof(float));
     }
     for (size_t i = 0; i < 4; ++i) {
         for (size_t ch = 0; ch < 2; ++ch) {
@@ -83,6 +89,7 @@ void GiantHall::clear()
         }
     }
     _tail_env = 0.0f;
+    _dry_dip = 0.0f;
     _awake = false;
 }
 
@@ -105,9 +112,9 @@ void GiantHall::set_mix(const float norm)
 
 void GiantHall::_apply()
 {
-    // Musical decay curve: 0.42 (small room) -> 0.968 (kilometers-wide shimmering hall)
+    // Musical decay curve calibrated for 47-94 ms dense tank: 0.52 (room) -> 0.980 (vast shimmering hall)
     const float shaped = 1.0f - (1.0f - _decay_norm) * (1.0f - _decay_norm);
-    _fb_gain = 0.42f + 0.548f * shaped;
+    _fb_gain = 0.52f + 0.460f * shaped;
 
     // 1-pole HF damping inside tank: 0.90 (bright) down to 0.08 (velvet dark)
     const float inv = 1.0f - _damp_norm;
@@ -129,8 +136,8 @@ void GiantHall::process(StereoFrame& inout, const float gate)
     const float in_l = inout.l * send;
     const float in_r = inout.r * send;
 
-    // 1. 4-stage stereo allpass input diffusion (internal SRAM)
-    static constexpr float kDiffG[4] = { 0.62f, 0.58f, 0.54f, 0.50f };
+    // 1. 4-stage stereo allpass input diffusion (dense smear prevents discrete delay-tap echoes)
+    static constexpr float kDiffG[4] = { 0.65f, 0.62f, 0.58f, 0.54f };
     float dl = in_l;
     float dr = in_r;
     for (size_t s = 0; s < 4; ++s) {
@@ -186,7 +193,7 @@ void GiantHall::process(StereoFrame& inout, const float gate)
     hadamard4(tap_l, mix_l);
     hadamard4(tap_r, mix_r);
 
-    // 4. Write diffused input + Hadamard feedback back into tank lines
+    // 4. Write diffused input + Hadamard feedback back into tank lines (zero-div cubic soft_sat)
     const float inj_l[4] = { dl, -dr,  dl,  dr };
     const float inj_r[4] = { dr,  dl, -dr,  dl };
     for (size_t i = 0; i < 4; ++i) {
@@ -198,19 +205,24 @@ void GiantHall::process(StereoFrame& inout, const float gate)
         if (++tl_r.wr >= tl_r.buf_len) tl_r.wr = 0;
     }
 
-    // 5. Sum tank taps to stereo wet and blend with dry
+    // 5. Sum tank taps to stereo wet and blend cleanly with click-free smoothed dry_amt
     const float wet_l = 0.5f * (tap_l[0] + tap_l[1] - tap_l[2] + tap_l[3]);
     const float wet_r = 0.5f * (tap_r[0] - tap_r[1] + tap_r[2] + tap_r[3]);
+
+    // Smooth dry attenuation over ~25 ms so waking/sleeping Flux never produces a 1-sample step click
+    const float target_dip = (send > 0.0001f) ? 1.0f : 0.0f;
+    _dry_dip += 0.0008f * (target_dip - _dry_dip);
 
     // Track tail energy so GiantHall sleeps cleanly once fully decayed after Flux release
     const float mag = std::fabs(wet_l) + std::fabs(wet_r) + std::fabs(in_l) + std::fabs(in_r);
     _tail_env = (mag > _tail_env) ? mag : (_tail_env * 0.9999f + mag * 0.0001f);
-    if (send <= 0.0001f && _tail_env < 1.0e-5f) {
+    if (send <= 0.0001f && _tail_env < 1.0e-5f && _dry_dip < 1.0e-4f) {
+        _dry_dip = 0.0f;
         _awake = false;
     }
 
     const float wet_amt = _mix_norm;
-    const float dry_amt = 1.0f - 0.5f * wet_amt;
+    const float dry_amt = 1.0f - 0.5f * wet_amt * _dry_dip;
     inout.l = inout.l * dry_amt + wet_l * wet_amt;
     inout.r = inout.r * dry_amt + wet_r * wet_amt;
 }

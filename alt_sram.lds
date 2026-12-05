@@ -160,7 +160,7 @@ SECTIONS
 		. = ALIGN(4);
 		_sd2_bss = .;
 
-		PROVIDE(__d2_bss_start__ = _d2_bss);
+		PROVIDE(__d2_bss_start__ = _sd2_bss);
 		*(.d2_bss)
 		*(.d2_bss*)
 		. = ALIGN(4);

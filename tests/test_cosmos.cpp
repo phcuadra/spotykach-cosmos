@@ -476,6 +476,52 @@ int main()
         std::printf("[PASS] Oxide health map resets on re-record after silence and heals on soft overdubs.\n");
     }
 
+    // 8. Test GiantHall Flux click-free wake-up & release (no 1-sample dry_amt step glitch)
+    {
+        auto& da = core.deck(DeckRef::A);
+        da.clear();
+        core.set_coupling(CosmosCore::CouplingMode::Independent);
+        core.set_crossfade(0.0f);
+        da.set_feedback_norm(1.0f);
+        da.set_blur_norm(0.0f);
+        da.set_dry_wet_norm(1.0f);
+        da.set_grit_on(false);
+        da.set_flux_mode(CosmosDeck::FluxMode::GiantHall);
+        da.set_flux_param1(0.75f);
+        da.set_flux_param2(0.45f);
+        da.set_flux_mix(0.85f);
+        da.set_flux_on(false);
+        da.set_record(false);
+        da.set_reverse(false);
+        da.set_pitch_norm(0.5f);
+
+        const float f220[1] = { 220.0f };
+        fill_chord(da.line(0).raw(), kSR * 2, f220, 1, 0.50f);
+        da.line(0).finalize_loaded_wav(kSR * 2);
+        std::fill(zero_l.begin(), zero_l.end(), 0.0f);
+        std::fill(zero_r.begin(), zero_r.end(), 0.0f);
+
+        // Run 20 blocks asleep, then engage Flux mid-waveform and measure worst sample-to-sample jump
+        float prev_l = 0.0f;
+        float max_step_on = 0.0f;
+        bool first = true;
+        for (size_t b = 0; b < 120; ++b) {
+            if (b == 20) da.set_flux_on(true);
+            if (b == 70) da.set_flux_on(false);
+            core.process(in_ptrs, out_ptrs, blk);
+            for (size_t i = 0; i < blk; ++i) {
+                if (!first) {
+                    max_step_on = std::max(max_step_on, std::fabs(out_l[i] - prev_l));
+                }
+                prev_l = out_l[i];
+                first = false;
+            }
+        }
+        std::printf("GiantHall Flux toggle (mix=0.85): max sample step=%.4f\n", max_step_on);
+        assert(max_step_on < 0.05f);
+        std::printf("[PASS] GiantHall Flux wake-up and release are click-free.\n");
+    }
+
     std::printf("\nAll spotykach-cosmos DSP verification tests PASSED!\n");
     return 0;
 }

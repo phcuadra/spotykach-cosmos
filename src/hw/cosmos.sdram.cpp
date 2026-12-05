@@ -26,13 +26,15 @@ static StereoFrame* _line_bufs[kTotalLines] = {
     _line_buf_3 + 32 * 3
 };
 
-// 2 x GiantHall reverb tanks (~256 KB each)
-static float DSY_SDRAM_BSS ALIGN32K _hall_buf_a[aligned32k(GiantHall::kRequiredFloats)];
-static float DSY_SDRAM_BSS ALIGN32K _hall_buf_b[aligned32k(GiantHall::kRequiredFloats)];
+// 2 x GiantHall reverb tanks (~106.4 KB each = ~213 KB total) in on-chip cacheable RAM_D2CACHE
+// Eliminates external SDRAM traffic spikes completely when Flux (GiantHall) engages!
+#define D2_CACHE_BSS __attribute__((section(".d2_bss")))
+static float D2_CACHE_BSS ALIGN32 _hall_buf_a[GiantHall::kRequiredFloats];
+static float D2_CACHE_BSS ALIGN32 _hall_buf_b[GiantHall::kRequiredFloats];
 
 static float* _hall_bufs[kDecksCount] = {
-    _hall_buf_a + 64 * 4,
-    _hall_buf_b + 64 * 5
+    _hall_buf_a,
+    _hall_buf_b
 };
 
 // SD card chunk buffer & unused cue scratch
