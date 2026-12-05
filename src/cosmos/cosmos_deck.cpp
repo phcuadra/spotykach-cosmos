@@ -404,13 +404,19 @@ void CosmosDeck::finalize_loaded_wav(const size_t loaded_frames, const bool line
     set_mute(false);
 }
 
-void CosmosDeck::read_lines(StereoFrame& out0, StereoFrame& out1)
+void CosmosDeck::read_lines(StereoFrame& fb0, StereoFrame& fb1, StereoFrame& out0, StereoFrame& out1)
 {
     _drift[0].process();
     _drift[1].process();
 
-    out0 = _lines[0].read(_drift[0].tap_offset());
-    out1 = _lines[1].read(_drift[1].tap_offset());
+    _lines[0].read_pair(_drift[0].tap_offset(), fb0, out0);
+    _lines[1].read_pair(_drift[1].tap_offset(), fb1, out1);
+}
+
+void CosmosDeck::read_lines(StereoFrame& out0, StereoFrame& out1)
+{
+    StereoFrame fb0, fb1;
+    read_lines(fb0, fb1, out0, out1);
 }
 
 void CosmosDeck::route_internal_blur(const StereoFrame& r0,

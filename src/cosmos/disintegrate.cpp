@@ -89,6 +89,7 @@ _cached_loop_len        { 0 },
 _cached_bins_per_frame  { 0.0f }
 {
     _health.fill(1.0f);
+    _flake_spark.fill(0.0f);
     _apply();
 }
 
@@ -111,6 +112,25 @@ void Disintegrate::reset_tape()
     _activity = 0.0f;
     _active_flake = 0.0f;
     _health.fill(1.0f);
+    _flake_spark.fill(0.0f);
+}
+
+void Disintegrate::decay_flake_sparks(const float factor)
+{
+    for (float& s : _flake_spark) {
+        s *= factor;
+        if (s < 0.004f) s = 0.0f;
+    }
+}
+
+float Disintegrate::visual_flake_at(const float norm_pos, const size_t loop_len) const
+{
+    if (loop_len < 8) return 0.0f;
+    float p = norm_pos - std::floor(norm_pos);
+    if (p < 0.0f) p += 1.0f;
+    const float sample_pos = p * static_cast<float>(loop_len);
+    const float pos = sample_pos * _spatial_freq + _drift_phase;
+    return eval_oxide_flake(pos, _detail_phase, _tape_seed_l);
 }
 
 void Disintegrate::set_intensity(const float norm)
@@ -236,6 +256,11 @@ void Disintegrate::erode_frame(StereoFrame* buf,
 
         buf[i0].l = (std::fabs(xl) < kSilenceFloor) ? 0.0f : soft_clip_guard(xl);
         buf[i0].r = (std::fabs(xr) < kSilenceFloor) ? 0.0f : soft_clip_guard(xr);
+        const size_t sbin = static_cast<size_t>(static_cast<float>(i0) * _cached_bins_per_frame) >> 3;
+        if (sbin < kSparkBins) {
+            const float sp = eff * 0.45f;
+            if (sp > _flake_spark[sbin]) _flake_spark[sbin] = sp;
+        }
         _active_flake *= 0.998f;
         _activity *= 0.998f;
         return;
@@ -300,13 +325,19 @@ void Disintegrate::erode_frame(StereoFrame* buf,
     xl *= (1.0f - loss_l);
     xr *= (1.0f - loss_r);
 
-    // Update cumulative 256-bin oxide health map (cached reciprocal, zero udiv/vdiv)
+    // Update cumulative 256-bin oxide health map & 32-bin live flaking spark map
     const size_t bin = static_cast<size_t>(static_cast<float>(i0) * _cached_bins_per_frame);
     if (bin < kHealthBins) {
         const float loss_avg = 0.5f * (loss_l + loss_r);
         // Each full pass over the bin scales _health[bin] by ~(1 - loss_avg)
         const float step_decay = loss_avg * (_cached_bins_per_frame < 1.0f ? _cached_bins_per_frame : 1.0f);
         _health[bin] = std::fmax(0.0f, _health[bin] * (1.0f - step_decay));
+
+        const size_t sbin = bin >> 3;
+        const float sp = flake_avg * eff;
+        if (sp > _flake_spark[sbin]) {
+            _flake_spark[sbin] = sp;
+        }
     }
 
     // 4. Subtle Odd-Symmetric Tape Compression / Saturation Warmth (zero DC)

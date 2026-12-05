@@ -41,8 +41,9 @@ public:
     // Normalised playhead position [0, 1)
     float norm_pos() const;
 
-    // Step 1 of audio sample: read stereo output at current readhead (+ optional micro-tap shimmer offset)
+    // Step 1 of audio sample: read stereo output at current readhead (+ optional ahead-of-head micro-tap shimmer)
     StereoFrame read(const float micro_tap_offset = 0.0f);
+    void read_pair(const float micro_tap_offset, StereoFrame& fb_out, StereoFrame& shimmer_out);
 
     // Step 2 of audio sample: advance playhead and write feedback + disintegration + live input behind head
     void advance_and_write(const StereoFrame& fb_only,

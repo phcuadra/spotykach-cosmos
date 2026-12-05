@@ -76,12 +76,13 @@ void CosmosCore::process(const float* const* in, float** out, const size_t size)
     for (size_t i = 0; i < size; ++i) {
         const StereoFrame dry { in[0][i], in[1][i] };
 
-        // 1. Read all 4 stereo drifting lines
+        // 1. Read all 4 stereo drifting lines (unmodulated feedback taps + optional ahead-of-head shimmer taps)
         StereoFrame a0, a1, b0, b1;
-        deck_a.read_lines(a0, a1);
-        deck_b.read_lines(b0, b1);
+        StereoFrame sh_a0, sh_a1, sh_b0, sh_b1;
+        deck_a.read_lines(a0, a1, sh_a0, sh_a1);
+        deck_b.read_lines(b0, b1, sh_b0, sh_b1);
 
-        // 2. Compute Blur cross-feedback routing
+        // 2. Compute Blur cross-feedback routing (always from exact unmodulated taps so loop length never collapses)
         StereoFrame fb_a0, fb_a1, fb_b0, fb_b1;
         if (_coupling == CouplingMode::Coupled4Line) {
             if (deck_b.is_muted()) {
@@ -109,9 +110,9 @@ void CosmosCore::process(const float* const* in, float** out, const size_t size)
         deck_a.write_lines(fb_a0, fb_a1, dry, _frozen);
         deck_b.write_lines(fb_b0, fb_b1, dry, _frozen);
 
-        // 4. Render post-loop per-deck stereo outputs (Drift pan, SupCom comp, Flux Hall/Filter)
-        const StereoFrame out_a = deck_a.render_output(a0, a1, dry);
-        const StereoFrame out_b = deck_b.render_output(b0, b1, dry);
+        // 4. Render post-loop per-deck stereo outputs (Drift pan + shimmer tap, SupCom comp, Flux Hall/Filter)
+        const StereoFrame out_a = deck_a.render_output(sh_a0, sh_a1, dry);
+        const StereoFrame out_b = deck_b.render_output(sh_b0, sh_b1, dry);
 
         // 5. Master crossfade or Palimpsest Oxide-Gate VCA mix
         const float xf = _xfade_smooth.process(xf_target);

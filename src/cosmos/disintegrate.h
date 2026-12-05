@@ -48,8 +48,12 @@ public:
     float health_at(const float norm_pos) const;          // [0..1] 1 = pristine, 0 = fully eroded
     float wear_at(const float norm_pos) const { return 1.0f - health_at(norm_pos); }
 
-    // Recent flaking activity [0..1] for LED shimmer
+    // Recent flaking activity [0..1] for LED shimmer & 32-bin always-on ring flaking map
+    static constexpr size_t kSparkBins = 32;
     float activity() const { return _activity; }
+    float flake_spark(const size_t bin) const { return bin < kSparkBins ? _flake_spark[bin] : 0.0f; }
+    void decay_flake_sparks(const float factor = 0.88f);
+    float visual_flake_at(const float norm_pos, const size_t loop_len) const;
 
     // Pitch knob (while holding Grit): Erosion rate [0..1]
     float intensity() const { return _intensity; }
@@ -96,6 +100,7 @@ private:
     float    _cached_bins_per_frame;
 
     std::array<float, kHealthBins> _health;
+    std::array<float, kSparkBins>  _flake_spark;
 };
 
 } // namespace spotykach

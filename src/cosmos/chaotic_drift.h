@@ -83,14 +83,15 @@ public:
         _unipolar = 0.5f * (s + 1.0f);
 
         // Strictly pitch-pure from 0..75% Glow; subtle +/-4.5 ms Lexicon micro-tap shimmer above 75%
+        float target_tap = 0.0f;
         if (_depth_norm > 0.75f) {
             const float shimmer = (_depth_norm - 0.75f) * 4.0f; // [0..1]
             const float max_samp = 0.0045f * _sample_rate;       // ~216 samples @ 48k
-            _tap_offset = shimmer * shimmer * max_samp * _unipolar;
+            target_tap = shimmer * shimmer * max_samp * _unipolar;
         }
-        else {
-            _tap_offset = 0.0f;
-        }
+        // Smooth tap offset (~20 ms) to prevent zipper glitches when sweeping Glow across 75%
+        _tap_offset += 0.001f * (target_tap - _tap_offset);
+        if (_tap_offset < 1.0e-4f) _tap_offset = 0.0f;
     }
 
     float pan() const { return _pan; }               // [-1, +1]

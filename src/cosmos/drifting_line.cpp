@@ -200,15 +200,32 @@ StereoFrame DriftingLine::_read_at(const int32_t pos_int, const float pos_frac, 
 
 StereoFrame DriftingLine::read(const float micro_tap_offset)
 {
-    if (_buf == nullptr || _len < 2) return { 0.0f, 0.0f };
+    StereoFrame fb_out, shimmer_out;
+    read_pair(micro_tap_offset, fb_out, shimmer_out);
+    return shimmer_out;
+}
 
-    int32_t read_int = _pos_int;
-    float read_frac = _pos_frac;
-    if (micro_tap_offset != 0.0f) {
-        const float signed_off = _reverse ? micro_tap_offset : -micro_tap_offset;
-        advance_phase(read_int, read_frac, signed_off, static_cast<int32_t>(_len));
+void DriftingLine::read_pair(const float micro_tap_offset, StereoFrame& fb_out, StereoFrame& shimmer_out)
+{
+    if (_buf == nullptr || _len < 2) {
+        fb_out = { 0.0f, 0.0f };
+        shimmer_out = { 0.0f, 0.0f };
+        return;
     }
-    StereoFrame curr = _read_at(read_int, read_frac, _len);
+
+    // Feedback tap ALWAYS reads strictly at _pos (exact loop length, never crosses write head)
+    StereoFrame fb_curr = _read_at(_pos_int, _pos_frac, _len);
+    StereoFrame sh_curr = fb_curr;
+
+    // Shimmer tap reads strictly AHEAD of the write head into already-recorded loop audio
+    // (forward: +offset; reverse: -offset) so it never reads freshly written samples behind the head.
+    if (micro_tap_offset > 0.001f) {
+        int32_t read_int = _pos_int;
+        float read_frac = _pos_frac;
+        const float signed_ahead = _reverse ? -micro_tap_offset : micro_tap_offset;
+        advance_phase(read_int, read_frac, signed_ahead, static_cast<int32_t>(_len));
+        sh_curr = _read_at(read_int, read_frac, _len);
+    }
 
     if (_xfade_rem > 0) {
         const float t = 1.0f - static_cast<float>(_xfade_rem) * (1.0f / static_cast<float>(kXfadeSamples));
@@ -217,15 +234,18 @@ StereoFrame DriftingLine::read(const float micro_tap_offset)
         const float w_old = 1.0f - w_new;
 
         const StereoFrame old_s = _read_at(_old_pos_int, _old_pos_frac, _old_len);
-        curr.l = curr.l * w_new + old_s.l * w_old;
-        curr.r = curr.r * w_new + old_s.r * w_old;
+        fb_curr.l = fb_curr.l * w_new + old_s.l * w_old;
+        fb_curr.r = fb_curr.r * w_new + old_s.r * w_old;
+        sh_curr.l = sh_curr.l * w_new + old_s.l * w_old;
+        sh_curr.r = sh_curr.r * w_new + old_s.r * w_old;
 
         const float old_step = _old_reverse ? -_speed : _speed;
         advance_phase(_old_pos_int, _old_pos_frac, old_step, static_cast<int32_t>(_old_len));
         --_xfade_rem;
     }
 
-    return curr;
+    fb_out = fb_curr;
+    shimmer_out = sh_curr;
 }
 
 void DriftingLine::_write_frame_at(const int32_t idx,

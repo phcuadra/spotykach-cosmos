@@ -738,14 +738,17 @@ void CosmosUI::_draw_ring(const DeckRef ref)
         return;
     }
 
-    // FX parameter overlays when holding Grit / Flux
+    // FX parameter overlays when holding Flux (or actively turning a Grit knob)
     if (_touched.test(ref == DeckRef::A ? GritA : GritB)) {
         const uint32_t col = grit_mode_color(d.grit_mode());
-        _show_value(_grit_rate[i], ring, col, ValueDisplay::Always);
-        _show_value(_grit_patch[i], ring, col, ValueDisplay::OnMove);
-        _show_value(_grit_wear[i], ring, col, ValueDisplay::OnMove);
-        ring.set_updated();
-        return;
+        if (_is_changing(_grit_rate[i]) || _is_changing(_grit_patch[i]) || _is_changing(_grit_wear[i])) {
+            _show_value(_grit_rate[i], ring, col, ValueDisplay::OnMove);
+            _show_value(_grit_patch[i], ring, col, ValueDisplay::OnMove);
+            _show_value(_grit_wear[i], ring, col, ValueDisplay::OnMove);
+            ring.set_updated();
+            return;
+        }
+        // Otherwise fall through so holding Grit shows the tape shedding & flaking live!
     }
     if (_touched.test(ref == DeckRef::A ? FluxA : FluxB)) {
         const uint32_t col = flux_mode_color(d.flux_mode(), _flux_p1[i].in_value());
@@ -762,26 +765,121 @@ void CosmosUI::_draw_ring(const DeckRef ref)
         return;
     }
 
-    // Live 32-segment buffer memory map (bright where audio lives, dark where oxide craters / erase holes formed!)
+    // 3-layer RGB composited ring:
+    //   1. Magnetic tape energy ribbon + dark oxide craters + glowing crater rims
+    //   2. Always-on shimmering oxide flaking (subtle defect glint when idle; vivid sparks when Grit sheds)
+    //   3. Two high-contrast playhead comets with directional tails chasing over the shedding tape
+    static uint32_t anim_tick[kDecksCount] = { 0, 0 };
+    const uint32_t tick = ++anim_tick[i];
+
+    auto unpack_rgb = [](const uint32_t hex, float& r, float& g, float& b) {
+        r = static_cast<float>((hex >> 16) & 0xFFu) * (1.0f / 255.0f);
+        g = static_cast<float>((hex >> 8)  & 0xFFu) * (1.0f / 255.0f);
+        b = static_cast<float>( hex        & 0xFFu) * (1.0f / 255.0f);
+    };
+    auto pack_rgb = [](float r, float g, float b) -> uint32_t {
+        // Pre-lift linear RGB with sqrt to counter Ws2812's gamma=2.6 curve so mid/low levels
+        // stay vivid in normal room light while keeping 0.0 craters pitch black.
+        const uint32_t ri = static_cast<uint32_t>(std::sqrt(std::clamp(r, 0.0f, 1.0f)) * 255.0f);
+        const uint32_t gi = static_cast<uint32_t>(std::sqrt(std::clamp(g, 0.0f, 1.0f)) * 255.0f);
+        const uint32_t bi = static_cast<uint32_t>(std::sqrt(std::clamp(b, 0.0f, 1.0f)) * 255.0f);
+        return (ri << 16) | (gi << 8) | bi;
+    };
+    auto comet_intensity = [](const float led_idx, const float head_norm, const bool rev) -> float {
+        const float head_led = head_norm * 32.0f;
+        float dist = led_idx - head_led;
+        if (dist > 16.0f)  dist -= 32.0f;
+        if (dist < -16.0f) dist += 32.0f;
+        if (rev) dist = -dist;
+        if (dist >= 0.0f) {
+            return dist < 1.0f ? (1.0f - dist) : 0.0f;
+        }
+        const float behind = -dist;
+        if (behind >= 2.8f) return 0.0f;
+        const float t = 1.0f - behind * (1.0f / 2.8f);
+        return t * t;
+    };
+
     const uint32_t base_col = deck_color(ref);
+    const uint32_t flake_col = grit_mode_color(d.grit_mode());
+    const bool is_phantom = (d.grit_mode() == CosmosDeck::GritMode::PhantomBleed);
+    const uint32_t head2_col = is_phantom
+                                   ? kPhantomViolet
+                                   : (ref == DeckRef::A ? 0xFF2490u : kGold); // Magenta on A, Gold on B
+
+    float base_r, base_g, base_b;
+    float flk_r, flk_g, flk_b;
+    float h2_r, h2_g, h2_b;
+    unpack_rgb(base_col,  base_r, base_g, base_b);
+    unpack_rgb(flake_col, flk_r,  flk_g,  flk_b);
+    unpack_rgb(head2_col, h2_r,   h2_g,   h2_b);
+
     const float pal_boost = (_core.coupling() == CosmosCore::CouplingMode::Palimpsest && ref == DeckRef::B)
                                 ? (0.20f + 0.80f * _core.palimpsest_vca())
                                 : (d.is_muted() ? 0.25f : 1.0f);
 
-    ring.set_point_hex_color(base_col);
+    const float p0 = d.line(0).norm_pos();
+    const float p1 = d.line(1).norm_pos();
+    const bool rev = d.is_reverse();
+    const size_t len0 = d.line(0).length();
+
+    auto& dis0 = _core.deck(ref).line(0).disintegrator();
+    auto& dis1 = _core.deck(ref).line(1).disintegrator();
+
     for (uint8_t b = 0; b < kRingBins; ++b) {
-        const float rms = 0.65f * d.line(0).bin_rms(b) + 0.35f * d.line(1).bin_rms(b);
-        const float bright = std::clamp(0.06f + rms * 3.8f, 0.06f, 0.72f) * pal_boost;
-        ring.set_point(b, bright);
+        const float bin_norm = (static_cast<float>(b) + 0.5f) * (1.0f / static_cast<float>(kRingBins));
+        const float rms = is_phantom
+                              ? d.line(0).bin_rms(b)
+                              : (0.65f * d.line(0).bin_rms(b) + 0.35f * d.line(1).bin_rms(b));
+        const float energy = rms / (0.14f + rms);
+
+        const float h0 = dis0.health_at(bin_norm);
+        const float h1 = dis1.health_at(bin_norm);
+        const float health = is_phantom ? h0 : (0.75f * h0 + 0.25f * h1);
+        const float crater_mask = health * health;
+        const float rim = 4.0f * health * (1.0f - health);
+
+        // Chasing playhead comets (Line 1 = crisp White, Line 2 = Magenta on A / Gold on B)
+        const float c0 = comet_intensity(static_cast<float>(b), p0, rev);
+        const float c1 = comet_intensity(static_cast<float>(b), p1, rev) * (is_phantom ? 0.60f : 1.0f);
+
+        // Fast deterministic sparkle modulation so oxide flakes visibly glint & detach
+        uint32_t h = (static_cast<uint32_t>(b) * 0x9E3779B1u) ^ ((tick >> 1) * 0x85EBCA6Bu);
+        h ^= h >> 15;
+        const float sparkle = 0.55f + 0.45f * (static_cast<float>(h & 0xFFu) * (1.0f / 255.0f));
+
+        // Always-on oxide flaking: visible glints along tape's defect map + blazing sparks when Grit erodes
+        const float live_spark = std::fmax(dis0.flake_spark(b), 0.70f * dis1.flake_spark(b));
+        const float defect = dis0.visual_flake_at(bin_norm, len0);
+        const float always_flake = defect * (0.28f + 0.45f * std::fmax(c0, c1)) * crater_mask;
+        const float flake_lvl = std::clamp((always_flake + 1.15f * live_spark) * sparkle + 0.35f * rim, 0.0f, 1.0f) * pal_boost;
+
+        // Layer 1: Bright warm tape ribbon darkened into black craters where oxide shed
+        const float tape_lvl = (0.24f + 0.56f * energy) * crater_mask * pal_boost;
+        float r = base_r * tape_lvl;
+        float g = base_g * tape_lvl;
+        float bl = base_b * tape_lvl;
+
+        // Layer 2: Oxide flaking sparks (Grit mode color + white-hot core on heavy shedding)
+        const float hot = live_spark * live_spark * 0.45f * sparkle * pal_boost;
+        r  += flk_r * flake_lvl + hot;
+        g  += flk_g * flake_lvl + hot;
+        bl += flk_b * flake_lvl + hot;
+
+        // Layer 3: Two chasing playhead comets on top of the shedding tape
+        const float head0 = c0 * 1.15f * pal_boost;
+        const float head1 = c1 * 1.10f * pal_boost;
+        r  += head0 + h2_r * head1;
+        g  += head0 + h2_g * head1;
+        bl += head0 + h2_b * head1;
+
+        ring.set_point_hex_color(pack_rgb(r, g, bl));
+        ring.set_point(b, 1.0f);
     }
 
-    // Orbiting Playhead Comets: Line 1 (White) & Line 2 (Gold/Violet, dim in Phantom mode)
-    ring.set_point_hex_color(kWhite);
-    ring.add_point(d.line(0).norm_pos(), 0.95f * pal_boost);
-
-    const bool is_phantom = (d.grit_mode() == CosmosDeck::GritMode::PhantomBleed);
-    ring.set_point_hex_color(is_phantom ? kPhantomViolet : deck_line2_color(ref));
-    ring.add_point(d.line(1).norm_pos(), (is_phantom ? 0.45f : 0.85f) * pal_boost);
+    // Decay live shedding sparks smoothly (~180 ms ember afterglow @ 62.5 Hz)
+    dis0.decay_flake_sparks(0.88f);
+    dis1.decay_flake_sparks(0.88f);
 
     // Temporary knob overlays on move
     _show_value(_feedback[i], ring, base_col);
@@ -789,7 +887,7 @@ void CosmosUI::_draw_ring(const DeckRef ref)
     _show_value(_size[i], ring, base_col);
     _show_value(_blur[i], ring, kCyan);
     _show_value(_pitch[i], ring, kWhite);
-    _show_value(_line2_ratio[i], ring, deck_line2_color(ref));
+    _show_value(_line2_ratio[i], ring, head2_col);
     _show_value(_supcom[i], ring, kMint);
     _show_value(_drift_rate[i], ring, kViolet);
     _show_value(_drift_depth[i], ring, kViolet);

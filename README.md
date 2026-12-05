@@ -17,10 +17,10 @@ A standalone alternative firmware for the [Synthux Academy Spotykach](https://sy
   - **Left — Independent Worlds**: Separate stereo drifting compositions blended by Crossfader.
   - **Center — Coupled 4-Line Cosmos**: Unified 4×4 unitary `Blur` matrix across A1, A2, B1, B2 (muting Deck B with `Alt + Play B` turns Deck B into a cross-deck Phantom donor!).
   - **Right — Palimpsest (Oxide-Gate Cross-Deck VCA)**: Deck A's oxide shedding opens smooth VCA windows into Deck B:
-    - Crossfader **CCW (0% → 50%) — Active Flake-Gate**: Deck B swells in during Deck A's active oxide-shedding patches.
-    - Crossfader **CW (50% → 100%) — Cumulative Crater-Reveal**: Deck B permanently emerges wherever Deck A's oxide has worn away.
+    - **`Mixer` slider Left (0% → 50%) — Active Flake-Gate**: Deck B swells in during Deck A's active oxide-shedding patches.
+    - **`Mixer` slider Right (50% → 100%) — Cumulative Crater-Reveal**: Deck B permanently emerges wherever Deck A's oxide has worn away.
 - **Cosmos `Flux` Output FX (`Flux + Tap`)**: Giant Hall diffusion reverb (4-stage nested stereo allpass + 4-line prime Hadamard FDN) & live bipolar HPF/LPF sculpting filter.
-- **Live 32-LED Memory Maps**: Both 32-LED rings display real-time buffer energy (visibly darkening where oxide craters or erase holes form) plus orbiting Line 1 & Line 2 comets and Palimpsest reveal glow.
+- **Live 32-LED Memory Maps**: Both 32-LED rings composite real-time tape energy, dark oxide craters with glowing rims, always-on shimmering oxide flaking sparks, two directional chasing playhead comets (Line 1 White & Line 2 Magenta/Gold), and Palimpsest reveal glow.
 
 ---
 
@@ -28,23 +28,23 @@ A standalone alternative firmware for the [Synthux Academy Spotykach](https://sy
 
 | Control | Function | Alt / FX Modifier |
 | :--- | :--- | :--- |
-| **`SOS`** | Feedback / Sustain (0–100%) | `Alt + SOS` = Dry/Wet Mix · `Grit + SOS` = HF Wear & Crackle · `Flux + SOS` = Flux Mix |
-| **`Size`** | Cluster Time Scale (preserves coprime ratio) | — |
-| **`Pos`** | Blur (Unitary Cross-Feedback / Phantom Bleed) | `Grit + Pos` = Dropout Patch Size · `Flux + Pos` = Hall Damping / Filter Q |
-| **`Pitch`** | Deck Varispeed (`0.25x` – `2.0x`, center = `1x`) | `Alt + Pitch` = Line 2 Harmony Interval (`-12, -7, 0, +7, +12` st) · `Grit + Pitch` = Erosion Rate · `Flux + Pitch` = Hall Decay / Filter Cutoff |
-| **`Env`** | Bipolar `SUP \| COM` (CCW = Suppressor, CW = Upward Compressor) | — |
-| **`Cycle`** | Chaotic Drift Rate | — |
-| **`Glow`** | Chaotic Drift Depth (0–75% pan/bleed, >75% micro-tap shimmer) | — |
-| **`Crossfade`** | Deck A ↔ Deck B Blend | In **Palimpsest**: CCW = Flake-Gate, CW = Crater-Reveal |
+| **`Mix`** *(knob)* | Feedback / Sustain (0–100%) | `Alt + Mix` = Dry/Wet Mix · `Grit + Mix` = HF Wear & Crackle · `Flux + Mix` = Flux Mix |
+| **`Size`** *(knob)* | Cluster Time Scale (preserves coprime ratio) | — |
+| **`Pos`** *(knob)* | Blur (Unitary Cross-Feedback / Phantom Bleed) | `Grit + Pos` = Dropout Patch Size · `Flux + Pos` = Hall Damping / Filter Q |
+| **`Pitch`** *(knob)* | Deck Varispeed (`0.25x` – `2.0x`, center = `1x`) | `Alt + Pitch` = Line 2 Harmony Interval (`-12, -7, 0, +7, +12` st) · `Grit + Pitch` = Erosion Rate · `Flux + Pitch` = Hall Decay / Filter Cutoff |
+| **`Envelope` (`Env`)** | Bipolar `SUP \| COM` (CCW = Suppressor, CW = Upward Compressor) | — |
+| **`Cycle`** *(knob)* | Chaotic Drift Rate | — |
+| **`Glow`** *(knob)* | Chaotic Drift Depth (0–75% pan/bleed, >75% micro-tap shimmer) | — |
+| **`Mixer` slider** | Deck A ↔ Deck B Blend (Left = A, Right = B) | In **Palimpsest**: Left = Flake-Gate, Right = Crater-Reveal |
 | **`Play A/B`** | Toggle smooth Input Record Gate | `Alt + Play` = Mute/Unmute direct output (lines keep drifting) · `Tap + Play` = SD WAV Loader |
 | **`Rev A/B`** | Toggle 40 ms crossfaded Reverse | In SD Loader: loads WAV directly into **Line 2** only |
 | **`Seq A/B`** | Hold for Sculptural Erase | `Alt + Seq` hold = Full Smooth Clear · In SD Loader: next/prev tape |
 | **`Grit A/B`** | Momentary Disintegration / Grit | `Alt + Grit` = Latch · `Grit + Tap` = Cycle mode |
 | **`Flux A/B`** | Momentary Giant Hall / Filter | `Alt + Flux` = Latch · `Flux + Tap` = Cycle mode |
 | **`Spot`** | Momentary Infinite Freeze (holds 100% FB & pauses wear) | — |
-| **Mode A/B Switch** | Delay Scale: `Short` / `Medium` / `Long` | — |
+| **Mode A/B Switch** | Delay Scale: `Short` (Reel) / `Medium` (Center) / `Long` (Drift) | — |
 | **Center Switch** | `Independent` (L) / `Coupled 4-Line` (C) / `Palimpsest` (R) | — |
-| **DAC CV Outs** | Out A = Deck A Chaotic Drift · Out B = Deck B Drift (or live Palimpsest VCA!) | — |
+| **CV / Mod Outs** | Out A = Deck A Chaotic Drift · Out B = Deck B Drift (or live Palimpsest VCA!) | — |
 
 ---
 

@@ -357,6 +357,65 @@ int main()
         std::printf("[PASS] Coupled 4-line + GiantHall + Reverse + Varispeed stress test finite & bounded.\n");
     }
 
+    // 6. Test Micro-Tap Shimmer (Glow > 75%): loop energy stays intact & output stays click-free (Fwd & Rev)
+    {
+        auto& da = core.deck(DeckRef::A);
+        da.clear();
+        core.set_coupling(CosmosCore::CouplingMode::Independent);
+        core.set_crossfade(0.0f);
+        da.set_feedback_norm(1.0f);
+        da.set_blur_norm(0.0f);
+        da.set_dry_wet_norm(1.0f);
+        da.set_grit_on(false);
+        da.set_flux_on(false);
+        da.set_supcom_norm(0.5f);
+        da.set_pitch_norm(0.5f);
+        da.set_drift_rate_norm(0.95f); // Fast shimmer modulation
+        da.set_record(false);
+
+        const float tone[1] = { 220.0f };
+        fill_chord(da.line(0).raw(), kSR * 2, tone, 1, 0.45f);
+        da.line(0).finalize_loaded_wav(kSR * 2);
+        fill_chord(da.line(1).raw(), kSR * 3, tone, 1, 0.45f);
+        da.line(1).finalize_loaded_wav(kSR * 3);
+
+        std::fill(zero_l.begin(), zero_l.end(), 0.0f);
+        std::fill(zero_r.begin(), zero_r.end(), 0.0f);
+
+        const float init_rms = compute_rms_buf(da.line(0).raw(), da.line(0).length());
+        float prev_l = 0.0f;
+        float max_step = 0.0f;
+        bool first = true;
+
+        for (int rev = 0; rev < 2; ++rev) {
+            da.set_reverse(rev == 1);
+            // Let reverse crossfade finish before measuring step smoothness
+            for (size_t s = 0; s < kSR / 8; s += blk) core.process(in_ptrs, out_ptrs, blk);
+            first = true;
+
+            // Sweep Glow across the 75% shimmer threshold: 0.5 -> 1.0 -> 0.5 over 3 seconds
+            const size_t total_blks = (kSR * 3) / blk;
+            for (size_t b = 0; b < total_blks; ++b) {
+                const float frac = float(b) / float(total_blks);
+                const float glow = (frac < 0.5f) ? (0.5f + frac) : (1.5f - frac);
+                da.set_drift_depth_norm(glow);
+                core.process(in_ptrs, out_ptrs, blk);
+                for (size_t i = 0; i < blk; ++i) {
+                    if (!first) max_step = std::max(max_step, std::fabs(out_l[i] - prev_l));
+                    prev_l = out_l[i];
+                    first = false;
+                }
+            }
+        }
+
+        const float end_rms = compute_rms_buf(da.line(0).raw(), da.line(0).length());
+        std::printf("Shimmer sweep (Glow 0.5->1.0->0.5, Fwd+Rev): Line1 RMS %.3f->%.3f, max sample step=%.4f\n",
+                    init_rms, end_rms, max_step);
+        assert(end_rms > init_rms * 0.70f);
+        assert(max_step < 0.08f);
+        std::printf("[PASS] Micro-tap shimmer preserves loop audio without dropouts or clicks.\n");
+    }
+
     std::printf("\nAll spotykach-cosmos DSP verification tests PASSED!\n");
     return 0;
 }
