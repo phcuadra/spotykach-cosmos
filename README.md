@@ -48,6 +48,55 @@ A standalone alternative firmware for the [Synthux Academy Spotykach](https://sy
 
 ---
 
+## Quick Start & Suggested Settings
+
+### First 60 Seconds
+1. **Set levels:** Set analog **`In`** and **`Out`** knobs to taste. *(Cosmos starts at 65% wet / 35% dry. Hold **`Alt`** and turn **`Mix A` / `Mix B`** fully clockwise for 100% wet with zero dry pass-through.)*
+2. **Record into drifting memory:** Tap **`Play A`** (LED turns **red**), play a chord or phrase, then tap **`Play A`** again (LED turns **amber**).
+3. **Smear & animate:** Raise **`Mix A`** (*Feedback*) to ~90–98%, turn **`Pos A`** (*Blur*) up to weave Line 1 and Line 2 together, and sweep **`Glow A`** (*Drift Depth*) past 50% (above 75% adds smooth micro-tap shimmer).
+4. **Disintegrate & wash:** Hold or latch **`Grit A`** (`Alt + Grit A`) to carve oxide dropouts and watch bright flaking sparks + dark craters form on the ring; hold or latch **`Flux A`** (`Alt + Flux A`) for Giant Hall reverb.
+
+> **Soft Knob Catch-Up:** Because knobs share layers (`Alt`, `Grit`, `Flux`), turning a knob that doesn't match the stored parameter shows a **red breathing arc** between the stored value and your knob position. Sweep through the stored value to pick it up smoothly.
+
+### Reading the 32-LED Rings
+- **Tape Ribbon:** **Amber** (Deck A) / **Indigo** (Deck B) showing live loop energy, punched with **pitch-black craters** where oxide has worn away.
+- **Always-On Oxide Flaking:** Subtle glints along the tape's weak oxide patches when idle; erupts into bright **Cyan / Mint / Violet** sparks with glowing crater rims when **`Grit`** is held or latched.
+- **Chasing Playheads:** **White** comet (Line 1) and **Magenta** (Deck A) / **Gold** (Deck B) comet (Line 2) with directional tails that flip when **`Rev`** is engaged.
+
+### Suggested Patch Settings
+
+#### 1. SOMA Cosmos Shimmer Cloud
+- **Center Switch:** Center (*Coupled 4-Line*) · **Mode A/B:** Center (*Medium*) or Drift (*Long*)
+- **`Mix A/B`** *(Feedback)*: `95%` · **`Alt + Mix A/B`** *(Dry/Wet)*: `80–100%`
+- **`Pos A/B`** *(Blur)*: `55–70%` · **`Size A/B`**: noon (`50%`)
+- **`Pitch A/B`**: noon (`1×`) · **`Alt + Pitch A`**: fully CW (`+12 st` octave shimmer on Line 2)
+- **`Cycle A/B`**: `35%` · **`Glow A/B`**: `80–90%` *(stereo pan + gentle micro-tap shimmer)*
+- **`Flux A`**: latched (`Alt + Flux A`) in **Giant Hall** *(Ice Blue)* with **`Flux + Pitch`** (Decay) `75%`, **`Flux + Mix`** `55%`
+- **Play:** Arm **`Play A`**, drop sparse single notes or chords in, disarm **`Play A`**, and let the 4 coprime lines bloom into an endless halo.
+
+#### 2. Basinski Disintegration Loops
+- **Center Switch:** Left (*Independent*) · **`Mixer` slider**: Left (Deck A) · **Mode A:** Center (*Medium*)
+- **`Mix A`**: `98%` · **`Pos A`** *(Blur)*: `10–20%` *(low blur keeps craters spatially sharp)*
+- **`Envelope A`**: `65–75%` *(Upward Compressor lifts quiet decaying ghosts)*
+- **`Grit A`**: **Strata** *(Cyan — cycle with `Grit A + Tap`)*, **`Grit + Pitch`** (Rate) `55–70%`, **`Grit + Pos`** (Patch Size) `45%`, **`Grit + Mix`** (HF Wear/Crackle) `55%`
+- **Play:** Record a warm chord (or load a WAV from SD), disarm **`Play A`**, latch **`Alt + Grit A`**, and watch Line 1 crumble into dark craters while longer Line 2 lingers underneath. Hold **`Spot`** anytime to freeze a crumbling moment forever.
+
+#### 3. Palimpsest Crater-Reveal (Two Hidden Worlds)
+- **Center Switch:** Right (*Palimpsest*) · **`Mixer` slider**: ~`70%` to the Right *(Crater-Reveal bias)*
+- **Deck A:** Record or load a bright harmonic loop (`Mix A` `96%`, `Pos A` `15%`)
+- **Deck B:** Record or load a contrasting drone, texture, or melody (`Mix B` `98%`, `Pos B` `45%`, `Flux B` Giant Hall latched)
+- **Grit A:** Latch **`Alt + Grit A`** in **Strata** *(Cyan)* or **Sync-Age** *(Mint)* with **`Grit + Pitch`** around `60%`
+- **Play:** As Deck A's oxide flakes away into black craters, the right fader LED glows violet and Deck B rises smoothly through the gaps. Slide **`Mixer`** toward the Left (`0–50%`) to switch from permanent *Crater-Reveal* to reactive *Active Flake-Gate*.
+
+#### 4. Subsurface Phantom Ghosts
+- **Center Switch:** Left (*Independent*) · **`Mixer` slider**: Left (Deck A)
+- **Grit A:** Cycle (`Grit A + Tap`) to **Phantom Bleed** *(Violet)*
+- **`Mix A`**: `96%` · **`Pos A`** *(Blur / Bleed)*: start at `0%`, then slowly raise to `60–80%`
+- **`Cycle A`**: `45%` · **`Glow A`**: `70%` · **`Envelope A`**: `25%` *(Suppressor — live notes gently carve space out of older loops)*
+- **Play:** Load a distinct WAV into Line 2 (`Hold Tap + Play A` → pick slot → tap **`Rev A`**) or record into Deck A. Line 2 stays hidden underground until **`Pos A`** and Chaotic Drift let ghosts surface into Line 1.
+
+---
+
 ## Building, Testing & Flashing
 
 ### 1. Run Host DSP Tests & Render WAV Demos
