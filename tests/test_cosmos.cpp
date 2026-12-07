@@ -125,6 +125,8 @@ int main()
     for (auto& v : line_bufs) v.resize(kLineCap);
     std::vector<float> hall_bufs[kDecksCount];
     for (auto& v : hall_bufs) v.resize(GiantHall::kRequiredFloats);
+    std::vector<StereoFrame> smear_bufs[kDecksCount];
+    for (auto& v : smear_bufs) v.resize(SmearEngine::kRequiredFrames);
 
     CosmosCore core;
     CosmosCore::Params p{};
@@ -132,6 +134,7 @@ int main()
     for (size_t i = 0; i < kTotalLines; ++i) p.line_bufs[i] = line_bufs[i].data();
     p.line_capacity = kLineCap;
     for (size_t i = 0; i < kDecksCount; ++i) p.hall_bufs[i] = hall_bufs[i].data();
+    for (size_t i = 0; i < kDecksCount; ++i) p.smear_bufs[i] = smear_bufs[i].data();
     core.init(p);
 
     const size_t blk = 96;
@@ -2309,6 +2312,552 @@ int main()
         assert(short_3x_step < 0.005f);
         assert(shrink10_step < 0.005f);
         std::printf("[PASS] All round-14 regressions verified clean.\n");
+    }
+
+    // 25. BBD Stereo Chorus (3rd shared Flux mode across Cosmos, Reel, and Smear):
+    //     - Stereo L/R decorrelation on mono input
+    //     - Click-free live 3-way Flux cycling (GiantHall -> Filter -> BbdChorus -> GiantHall)
+    //     - Zero stale ghost audio after Flux release (idle reset) and across SD WAV load
+    {
+        auto& da = core.deck(DeckRef::A);
+        da.clear();
+        core.set_coupling(CosmosCore::CouplingMode::Independent);
+        core.set_crossfade(0.0f);
+
+        const float f220[1] = { 220.0f };
+        fill_chord(da.line(0).raw(), kSR * 2, f220, 1, 0.45f);
+        // Make input strictly mono so stereo spread is 100% attributable to BbdChorus
+        for (size_t i = 0; i < kSR * 2; ++i) {
+            const float m = 0.5f * (da.line(0).raw()[i].l + da.line(0).raw()[i].r);
+            da.line(0).raw()[i] = { m, m };
+        }
+        da.finalize_loaded_wav(kSR * 2, false);
+        da.set_engine_mode(CosmosDeck::EngineMode::Cosmos, true);
+        da.set_feedback_norm(1.0f);
+        da.set_blur_norm(0.0f);
+        da.set_dry_wet_norm(1.0f);
+        da.set_drift_depth_norm(0.0f);
+        da.set_grit_on(false);
+        da.set_pitch_norm(0.5f);
+        da.set_reverse(false);
+
+        da.set_flux_mode(CosmosDeck::FluxMode::BbdChorus);
+        da.set_flux_param1(0.55f); // Moderate lush LFO rate
+        da.set_flux_param2(0.75f); // Deep warm BBD modulation
+        da.set_flux_mix(0.65f);
+        da.set_flux_on(true);
+
+        double diff_sq = 0.0;
+        float max_peak = 0.0f;
+        for (size_t s = 0; s < kSR / 2; s += blk) {
+            core.process(in_ptrs, out_ptrs, blk);
+            for (size_t i = 0; i < blk; ++i) {
+                assert(std::isfinite(out_l[i]) && std::isfinite(out_r[i]));
+                max_peak = std::max(max_peak, std::max(std::fabs(out_l[i]), std::fabs(out_r[i])));
+                if (s >= kSR / 10) {
+                    const double d = double(out_l[i]) - double(out_r[i]);
+                    diff_sq += d * d;
+                }
+            }
+        }
+        const float stereo_diff_rms = static_cast<float>(std::sqrt(diff_sq / double((kSR / 2) - (kSR / 10))));
+
+        // Idle reset ghost check: turn Flux OFF while in BbdChorus, wipe tape to silence, re-engage -> must stay silent!
+        da.set_flux_on(false);
+        for (size_t s = 0; s < kSR / 50; s += blk) core.process(in_ptrs, out_ptrs, blk);
+        std::memset(da.line(0).raw(), 0, da.line(0).length() * sizeof(StereoFrame));
+        std::memset(da.line(1).raw(), 0, da.line(1).length() * sizeof(StereoFrame));
+        da.set_flux_on(true);
+        float ghost_peak = 0.0f;
+        for (size_t s = 0; s < kSR / 20; s += blk) {
+            core.process(in_ptrs, out_ptrs, blk);
+            for (size_t i = 0; i < blk; ++i) {
+                ghost_peak = std::max(ghost_peak, std::max(std::fabs(out_l[i]), std::fabs(out_r[i])));
+            }
+        }
+
+        // Re-seed mono tone and verify click-free live 3-way Flux cycling while Flux stays ON
+        // (BbdChorus -> GiantHall -> Filter -> BbdChorus)
+        fill_chord(da.line(0).raw(), kSR * 2, f220, 1, 0.45f);
+        for (size_t i = 0; i < kSR * 2; ++i) {
+            const float m = 0.5f * (da.line(0).raw()[i].l + da.line(0).raw()[i].r);
+            da.line(0).raw()[i] = { m, m };
+        }
+        da.finalize_loaded_wav(kSR * 2, false);
+        for (size_t s = 0; s < kSR / 20; s += blk) core.process(in_ptrs, out_ptrs, blk);
+
+        float max_flux_step = 0.0f;
+        float prev_l = out_l[blk - 1];
+        for (int cyc = 0; cyc < 3; ++cyc) {
+            da.switch_flux_mode();
+            for (size_t s = 0; s < kSR / 25; s += blk) {
+                core.process(in_ptrs, out_ptrs, blk);
+                for (size_t i = 0; i < blk; ++i) {
+                    max_flux_step = std::max(max_flux_step, std::fabs(out_l[i] - prev_l));
+                    prev_l = out_l[i];
+                }
+            }
+        }
+        assert(da.flux_mode() == CosmosDeck::FluxMode::BbdChorus);
+        da.set_flux_on(false);
+        for (size_t s = 0; s < kSR / 100; s += blk) core.process(in_ptrs, out_ptrs, blk);
+        da.set_flux_mode(CosmosDeck::FluxMode::GiantHall);
+
+        std::printf("BBD Chorus: stereo_diff_rms=%.4f | peak=%.3f | 3way_flux_step=%.4f | idle_ghost=%.6f\n",
+                    stereo_diff_rms, max_peak, max_flux_step, ghost_peak);
+        assert(stereo_diff_rms > 0.03f);
+        assert(max_peak < 1.01f);
+        assert(max_flux_step < 0.04f);
+        assert(ghost_peak < 0.0005f);
+        std::printf("[PASS] BBD Stereo Chorus verified across 3-way Flux cycling & idle reset.\n");
+    }
+
+    // 26. Smear Reverb Mode (SmearEngine):
+    //     - 12s 100%-FB unitary stability (strictly finite & bounded)
+    //     - Transient 25 ms burst smears into continuous >3 s stereo-decorrelated cloud
+    //     - Alt+Pitch damping noticeably darkens HF vs bright glass
+    //     - Option A varispeed (0.5x & 2.0x) + live Reverse & Size shrink sweeps stay click-free (even at fb=0)
+    {
+        auto& da = core.deck(DeckRef::A);
+        da.clear();
+        core.set_coupling(CosmosCore::CouplingMode::Independent);
+        core.set_crossfade(0.0f);
+
+        da.set_engine_mode(CosmosDeck::EngineMode::Smear, true);
+        da.set_length_scale(CosmosDeck::LengthScale::Medium);
+        da.set_size_norm(0.50f);
+        da.set_blur_norm(0.85f);
+        da.set_feedback_norm(1.0f);
+        da.set_dry_wet_norm(1.0f);
+        da.set_pitch_norm(0.50f);
+        da.set_smear_damping_norm(0.95f); // Bright glass
+        da.set_drift_rate_norm(0.35f);
+        da.set_drift_depth_norm(0.45f);
+        da.set_grit_on(false);
+        da.set_reverse(false);
+        da.set_record(true);
+
+        // Feed a short 30 ms bright chord burst into Smear, then disarm recording
+        std::vector<float> burst_l(blk), burst_r(blk);
+        const float* burst_ptrs[2] = { burst_l.data(), burst_r.data() };
+        const float bfreqs[4] = { 261.63f, 392.0f, 523.25f, 3520.0f };
+        size_t sidx = 0;
+        const size_t burst_samps = (kSR * 30) / 1000;
+        for (size_t s = 0; s < burst_samps; s += blk) {
+            for (size_t i = 0; i < blk; ++i, ++sidx) {
+                const float win = 0.5f - 0.5f * std::cos(kTwoPi * float(sidx) / float(burst_samps));
+                float v = 0.0f;
+                for (float f : bfreqs) v += std::sin(kTwoPi * f * float(sidx) / float(kSR));
+                v *= 0.18f * win;
+                burst_l[i] = v;
+                burst_r[i] = v;
+            }
+            core.process(burst_ptrs, out_ptrs, blk);
+        }
+        da.set_record(false);
+
+        // Measure smeared cloud energy & stereo decorrelation at t = 2.0..3.0 s (long after 30 ms burst ended!)
+        double bright_hf_sq = 0.0;
+        double cloud_rms_sq = 0.0;
+        double cloud_lr_diff_sq = 0.0;
+        float prev_bright = 0.0f;
+        float stab_peak = 0.0f;
+        for (size_t s = 0; s < kSR * 12; s += blk) {
+            core.process(in_ptrs, out_ptrs, blk);
+            for (size_t i = 0; i < blk; ++i) {
+                assert(std::isfinite(out_l[i]) && std::isfinite(out_r[i]));
+                stab_peak = std::max(stab_peak, std::max(std::fabs(out_l[i]), std::fabs(out_r[i])));
+                if (s >= kSR * 2 && s < kSR * 3) {
+                    cloud_rms_sq += 0.5 * (double(out_l[i]) * out_l[i] + double(out_r[i]) * out_r[i]);
+                    const double d = double(out_l[i]) - double(out_r[i]);
+                    cloud_lr_diff_sq += d * d;
+                    const double hf = double(out_l[i]) - double(prev_bright);
+                    bright_hf_sq += hf * hf;
+                }
+                prev_bright = out_l[i];
+            }
+        }
+        const float cloud_rms = static_cast<float>(std::sqrt(cloud_rms_sq / double(kSR)));
+        const float cloud_stereo = static_cast<float>(std::sqrt(cloud_lr_diff_sq / double(kSR)));
+        const float bright_hf = static_cast<float>(std::sqrt(bright_hf_sq / double(kSR)));
+
+        // Now repeat with Alt+Pitch dark damping (0.05) and verify HF energy is noticeably darker
+        da.clear();
+        da.set_smear_damping_norm(0.05f);
+        da.set_record(true);
+        sidx = 0;
+        for (size_t s = 0; s < burst_samps; s += blk) {
+            for (size_t i = 0; i < blk; ++i, ++sidx) {
+                const float win = 0.5f - 0.5f * std::cos(kTwoPi * float(sidx) / float(burst_samps));
+                float v = 0.0f;
+                for (float f : bfreqs) v += std::sin(kTwoPi * f * float(sidx) / float(kSR));
+                v *= 0.18f * win;
+                burst_l[i] = v;
+                burst_r[i] = v;
+            }
+            core.process(burst_ptrs, out_ptrs, blk);
+        }
+        da.set_record(false);
+        double dark_hf_sq = 0.0;
+        float prev_dark = 0.0f;
+        for (size_t s = 0; s < kSR * 3; s += blk) {
+            core.process(in_ptrs, out_ptrs, blk);
+            for (size_t i = 0; i < blk; ++i) {
+                if (s >= kSR * 2) {
+                    const double hf = double(out_l[i]) - double(prev_dark);
+                    dark_hf_sq += hf * hf;
+                }
+                prev_dark = out_l[i];
+            }
+        }
+        const float dark_hf = static_cast<float>(std::sqrt(dark_hf_sq / double(kSR)));
+
+        // Option A varispeed (0.5x & 2.0x) + live Reverse & Size shrink sweep click check
+        da.set_smear_damping_norm(0.75f);
+        da.set_feedback_norm(0.95f);
+        float max_smear_step = 0.0f;
+        float prev_l = out_l[blk - 1];
+        for (size_t b = 0; b < 240; ++b) {
+            if (b == 20)  da.set_pitch_norm(0.25f); // 0.5x varispeed (-1 oct)
+            if (b == 60)  da.set_reverse(true);     // Live Reverse Smear
+            if (b == 100) da.set_size_norm(0.15f);  // Wrapping Size shrink
+            if (b == 140) da.set_pitch_norm(1.0f);  // 2.0x varispeed (+1 oct)
+            if (b == 180) da.set_reverse(false);    // Return Forward
+            if (b == 200) da.set_feedback_norm(0.0f); // Worst-case fb=0 write-behind during live reverse!
+            if (b == 205) da.set_reverse(true);
+            core.process(in_ptrs, out_ptrs, blk);
+            for (size_t i = 0; i < blk; ++i) {
+                assert(std::isfinite(out_l[i]) && std::isfinite(out_r[i]));
+                max_smear_step = std::max(max_smear_step, std::fabs(out_l[i] - prev_l));
+                prev_l = out_l[i];
+            }
+        }
+        da.set_reverse(false);
+        da.set_pitch_norm(0.5f);
+        da.set_size_norm(0.5f);
+        da.set_feedback_norm(1.0f);
+
+        std::printf("SmearEngine: cloud_rms(2-3s)=%.4f | stereo=%.4f | stab_pk=%.3f | HF(bright=%.4f dark=%.4f) | sweep_step=%.4f\n",
+                    cloud_rms, cloud_stereo, stab_peak, bright_hf, dark_hf, max_smear_step);
+        assert(cloud_rms > 0.018f);
+        assert(cloud_stereo > 0.015f);
+        assert(stab_peak < 1.01f);
+        assert(dark_hf < bright_hf * 0.50f);
+        assert(max_smear_step < 0.04f);
+        std::printf("[PASS] Smear Reverb Mode (stability, smearing, damping, varispeed, reverse, size) verified.\n");
+    }
+
+    // 27. Smear x Tape Oxide Disintegration + Melt-In + Palimpsest + Hybrid Coupling:
+    //     - Strata differential erosion across tank quadrants (Line 0 erodes faster than Line 3)
+    //     - PhantomBleed preserves buried Lines 2-3 (bins 128..255) while foreground Lines 0-1 erode
+    //     - TapeDrive preserves full oxide health (1.0)
+    //     - Render build/demo_smear_disintegrate.wav
+    //     - Palimpsest driven by Smear Deck A opens Deck B VCA
+    //     - Hybrid Reel A -> Smear B & Cosmos A -> Smear B bloom into silent Smear B
+    //     - Cosmos <-> Reel <-> Smear live Melt-In switching is click-free & preserves Cosmos buffers
+    {
+        auto& da = core.deck(DeckRef::A);
+        auto& db = core.deck(DeckRef::B);
+        da.clear();
+        db.clear();
+        core.set_coupling(CosmosCore::CouplingMode::Independent);
+        core.set_crossfade(0.0f);
+
+        // 27a. Strata differential tank erosion + demo_smear_disintegrate.wav
+        da.set_engine_mode(CosmosDeck::EngineMode::Smear, true);
+        da.set_length_scale(CosmosDeck::LengthScale::Medium);
+        da.set_size_norm(0.50f);
+        da.set_blur_norm(0.70f);
+        da.set_feedback_norm(1.0f);
+        da.set_dry_wet_norm(1.0f);
+        da.set_pitch_norm(0.50f);
+        da.set_smear_damping_norm(0.75f);
+        da.set_drift_rate_norm(0.30f);
+        da.set_drift_depth_norm(0.45f);
+
+        // Seed Smear tank with a lush warm chord burst via inject_wav_burst
+        std::vector<StereoFrame> seed_chord(kSR / 2);
+        const float sc_freqs[4] = { 196.0f, 293.66f, 369.99f, 493.88f }; // Gmaj7
+        fill_chord(seed_chord.data(), seed_chord.size(), sc_freqs, 4, 0.55f);
+        da.smear().inject_wav_burst(seed_chord.data(), seed_chord.size());
+
+        da.set_grit_mode(CosmosDeck::GritMode::Strata);
+        da.set_grit_rate(0.65f);
+        da.set_grit_patch(0.50f);
+        da.set_grit_wear(0.55f);
+        da.set_grit_on(true);
+
+        std::vector<float> rec_l, rec_r;
+        rec_l.reserve(kSR * 10);
+        rec_r.reserve(kSR * 10);
+        for (size_t s = 0; s < kSR * 10; s += blk) {
+            core.process(in_ptrs, out_ptrs, blk);
+            rec_l.insert(rec_l.end(), out_l.begin(), out_l.end());
+            rec_r.insert(rec_r.end(), out_r.begin(), out_r.end());
+        }
+        write_wav_16bit_stereo("build/demo_smear_disintegrate.wav", rec_l, rec_r);
+
+        // Measure quadrant health: Line 0 (bins 0..7) vs Line 3 (bins 24..31)
+        float h_line0 = 0.0f, h_line3 = 0.0f;
+        for (size_t b = 0; b < 8; ++b) {
+            h_line0 += da.smear().disintegrator().health_bin32(b);
+            h_line3 += da.smear().disintegrator().health_bin32(24 + b);
+        }
+        h_line0 *= 0.125f;
+        h_line3 *= 0.125f;
+
+        // 27b. PhantomBleed: buried Lines 2-3 (bins 16..31) stay pristine (1.0) while Lines 0-1 erode
+        da.smear().clear();
+        da.smear().inject_wav_burst(seed_chord.data(), seed_chord.size());
+        da.set_grit_mode(CosmosDeck::GritMode::PhantomBleed);
+        da.set_grit_on(true);
+        for (size_t s = 0; s < kSR * 4; s += blk) core.process(in_ptrs, out_ptrs, blk);
+        float ph_fg = 0.0f, ph_bg = 0.0f;
+        for (size_t b = 0; b < 16; ++b) {
+            ph_fg += da.smear().disintegrator().health_bin32(b);
+            ph_bg += da.smear().disintegrator().health_bin32(16 + b);
+        }
+        ph_fg *= (1.0f / 16.0f);
+        ph_bg *= (1.0f / 16.0f);
+
+        // 27c. TapeDrive: zero oxide dropouts (mean_health stays 1.0)
+        da.smear().clear();
+        da.smear().inject_wav_burst(seed_chord.data(), seed_chord.size());
+        da.set_grit_mode(CosmosDeck::GritMode::TapeDrive);
+        da.set_grit_on(true);
+        for (size_t s = 0; s < kSR * 2; s += blk) core.process(in_ptrs, out_ptrs, blk);
+        const float drive_health = da.smear().disintegrator().mean_health();
+
+        // 27d. Palimpsest driven by Smear Deck A opens Deck B VCA
+        da.smear().clear();
+        da.smear().inject_wav_burst(seed_chord.data(), seed_chord.size());
+        da.set_grit_mode(CosmosDeck::GritMode::Strata);
+        da.set_grit_rate(0.75f);
+        da.set_grit_on(true);
+        db.clear();
+        const float f660[1] = { 660.0f };
+        fill_chord(db.line(0).raw(), kSR * 2, f660, 1, 0.45f);
+        db.finalize_loaded_wav(kSR * 2, false);
+        db.set_engine_mode(CosmosDeck::EngineMode::Cosmos, true);
+        db.set_dry_wet_norm(1.0f);
+        db.set_grit_on(false);
+        core.set_coupling(CosmosCore::CouplingMode::Palimpsest);
+        core.set_crossfade(0.5f);
+        float pal_peak_vca = 0.0f;
+        for (size_t s = 0; s < kSR * 4; s += blk) {
+            core.process(in_ptrs, out_ptrs, blk);
+            pal_peak_vca = std::max(pal_peak_vca, core.palimpsest_vca());
+        }
+        da.set_grit_on(false);
+
+        // 27e. Hybrid Coupling: Reel A -> Smear B & Cosmos A -> Smear B bloom into silent Smear B
+        da.clear();
+        db.clear();
+        const float f330[1] = { 330.0f };
+        fill_chord(da.line(0).raw(), kSR * 2, f330, 1, 0.45f);
+        da.finalize_loaded_wav(kSR * 2, false);
+        da.set_engine_mode(CosmosDeck::EngineMode::Reel, true);
+        da.set_reel_playing(true, true);
+        da.set_dry_wet_norm(1.0f);
+        db.set_engine_mode(CosmosDeck::EngineMode::Smear, true);
+        db.set_blur_norm(0.85f);
+        db.set_feedback_norm(0.95f);
+        db.set_dry_wet_norm(1.0f);
+        core.set_coupling(CosmosCore::CouplingMode::Coupled4Line);
+        core.set_crossfade(1.0f); // Solo Smear B
+        double reel2smear_sq = 0.0;
+        for (size_t s = 0; s < kSR * 2; s += blk) {
+            core.process(in_ptrs, out_ptrs, blk);
+            if (s >= kSR) {
+                for (float x : out_l) reel2smear_sq += double(x) * x;
+            }
+        }
+        const float reel2smear_rms = static_cast<float>(std::sqrt(reel2smear_sq / double(kSR)));
+
+        // Cosmos A -> Smear B
+        db.smear().clear();
+        da.set_engine_mode(CosmosDeck::EngineMode::Cosmos, true);
+        double cos2smear_sq = 0.0;
+        for (size_t s = 0; s < kSR * 2; s += blk) {
+            core.process(in_ptrs, out_ptrs, blk);
+            if (s >= kSR) {
+                for (float x : out_l) cos2smear_sq += double(x) * x;
+            }
+        }
+        const float cos2smear_rms = static_cast<float>(std::sqrt(cos2smear_sq / double(kSR)));
+
+        // 27f. Melt-In & 3-Way Mode Switching (Cosmos -> Smear -> Cosmos & Reel -> Smear -> Cosmos)
+        da.clear();
+        core.set_coupling(CosmosCore::CouplingMode::Independent);
+        core.set_crossfade(0.0f);
+        const float f261[2] = { 261.63f, 392.0f };
+        fill_chord(da.line(0).raw(), kSR * 2, f261, 2, 0.45f);
+        da.finalize_loaded_wav(kSR * 2, false);
+        da.set_engine_mode(CosmosDeck::EngineMode::Cosmos, true);
+        da.set_feedback_norm(1.0f);
+        da.set_blur_norm(0.75f);
+        da.set_dry_wet_norm(1.0f);
+        da.set_grit_on(false);
+        const float l1_before = compute_rms_buf(da.line(0).raw(), da.line(0).length());
+        const float l2_before = compute_rms_buf(da.line(1).raw(), da.line(1).length());
+
+        // Settle Cosmos for 100 ms
+        for (size_t s = 0; s < kSR / 10; s += blk) core.process(in_ptrs, out_ptrs, blk);
+
+        // Live flip Cosmos -> Smear (triggers 40 ms crossfade + 250 ms Melt-In into silent Smear tank!)
+        float max_melt_step = 0.0f;
+        float prev_l = out_l[blk - 1];
+        da.set_engine_mode(CosmosDeck::EngineMode::Smear, false);
+        double melted_cloud_sq = 0.0;
+        for (size_t s = 0; s < kSR * 2; s += blk) {
+            core.process(in_ptrs, out_ptrs, blk);
+            for (size_t i = 0; i < blk; ++i) {
+                max_melt_step = std::max(max_melt_step, std::fabs(out_l[i] - prev_l));
+                prev_l = out_l[i];
+                // Measure Smear cloud well AFTER 40 ms crossfade & 250 ms Melt-In finish (t = 1.0..2.0 s)
+                if (s >= kSR) melted_cloud_sq += double(out_l[i]) * out_l[i];
+            }
+        }
+        const float melted_rms = static_cast<float>(std::sqrt(melted_cloud_sq / double(kSR)));
+
+        // Flip Smear -> Reel -> Smear -> Cosmos and confirm click-free + Cosmos buffers preserved!
+        da.set_engine_mode(CosmosDeck::EngineMode::Reel, false);
+        for (size_t s = 0; s < kSR / 4; s += blk) {
+            core.process(in_ptrs, out_ptrs, blk);
+            for (size_t i = 0; i < blk; ++i) {
+                max_melt_step = std::max(max_melt_step, std::fabs(out_l[i] - prev_l));
+                prev_l = out_l[i];
+            }
+        }
+        da.set_engine_mode(CosmosDeck::EngineMode::Smear, false);
+        for (size_t s = 0; s < kSR / 4; s += blk) {
+            core.process(in_ptrs, out_ptrs, blk);
+            for (size_t i = 0; i < blk; ++i) {
+                max_melt_step = std::max(max_melt_step, std::fabs(out_l[i] - prev_l));
+                prev_l = out_l[i];
+            }
+        }
+        da.set_engine_mode(CosmosDeck::EngineMode::Cosmos, false);
+        for (size_t s = 0; s < kSR / 4; s += blk) {
+            core.process(in_ptrs, out_ptrs, blk);
+            for (size_t i = 0; i < blk; ++i) {
+                max_melt_step = std::max(max_melt_step, std::fabs(out_l[i] - prev_l));
+                prev_l = out_l[i];
+            }
+        }
+        const float l1_after = compute_rms_buf(da.line(0).raw(), da.line(0).length());
+        const float l2_after = compute_rms_buf(da.line(1).raw(), da.line(1).length());
+
+        std::printf("Smear Grit/Coupling/Melt: Strata(L0=%.3f < L3=%.3f) | Phantom(fg=%.3f bg=%.3f) | DriveH=%.3f | PalVCA=%.3f | R->S=%.4f C->S=%.4f | MeltRMS=%.4f step=%.4f | Buf(L1 %.3f->%.3f, L2 %.3f->%.3f)\n",
+                    h_line0, h_line3, ph_fg, ph_bg, drive_health, pal_peak_vca,
+                    reel2smear_rms, cos2smear_rms, melted_rms, max_melt_step,
+                    l1_before, l1_after, l2_before, l2_after);
+        assert(h_line0 < h_line3 - 0.05f && h_line0 < 0.85f);
+        assert(ph_fg < 0.85f && ph_bg > 0.99f);
+        assert(drive_health > 0.999f);
+        assert(pal_peak_vca > 0.50f);
+        assert(reel2smear_rms > 0.03f && cos2smear_rms > 0.03f);
+        assert(melted_rms > 0.04f && max_melt_step < 0.045f);
+        assert(l1_after > l1_before * 0.90f && l2_after > l2_before * 0.90f);
+        std::printf("[PASS] Smear Disintegration, Palimpsest, Hybrid Coupling, & Melt-In verified + saved build/demo_smear_disintegrate.wav.\n");
+    }
+
+    // 28. Smear Round-1 adversarial regressions:
+    //     28a: Live Reverse with Glow=1.0 (156-sample modulated output tap) stays click-free
+    //     28b: Live Size change with Glow=1.0 in Forward & Reverse near boundary stays click-free
+    //     28c: Instant MIDI CC Glow jump (0.0 -> 1.0 -> 0.0) stays click-free
+    //     28d: Exact 0.25x varispeed updates _bin_rms across all 4 tank quadrants without phase-lock
+    //     28e: Short 100 ms (4800-frame) WAV inject_wav_burst() has zero truncation seam click
+    {
+        auto& da = core.deck(DeckRef::A);
+        da.clear();
+        core.set_coupling(CosmosCore::CouplingMode::Independent);
+        core.set_crossfade(0.0f);
+
+        da.set_engine_mode(CosmosDeck::EngineMode::Smear, true);
+        da.set_length_scale(CosmosDeck::LengthScale::Short);
+        da.set_size_norm(0.50f);
+        da.set_blur_norm(0.80f);
+        da.set_feedback_norm(1.0f);
+        da.set_dry_wet_norm(1.0f);
+        da.set_pitch_norm(0.50f);
+        da.set_smear_damping_norm(0.90f);
+        da.set_drift_rate_norm(0.75f);
+        da.set_drift_depth_norm(1.0f); // Max Glow (156-sample ahead-of-head modulation)
+        da.set_grit_on(false);
+        da.set_reverse(false);
+
+        // 28e. Seed with a short 4800-frame (100 ms) loud WAV burst and verify smooth playback over 0.5 s
+        std::vector<StereoFrame> short_wav(4800);
+        const float sw_freqs[2] = { 220.0f, 330.0f };
+        fill_chord(short_wav.data(), short_wav.size(), sw_freqs, 2, 0.70f);
+        da.smear().inject_wav_burst(short_wav.data(), short_wav.size());
+
+        // Let _mod_max_smooth slew all the way up to ~156 samples (~150 ms) while checking short-WAV seam
+        float short_wav_step = 0.0f;
+        float prev_l = 0.0f;
+        bool first = true;
+        for (size_t s = 0; s < kSR / 3; s += blk) {
+            core.process(in_ptrs, out_ptrs, blk);
+            for (size_t i = 0; i < blk; ++i) {
+                if (!first) short_wav_step = std::max(short_wav_step, std::fabs(out_l[i] - prev_l));
+                prev_l = out_l[i];
+                first = false;
+            }
+        }
+
+        // 28a & 28b. Live Reverse + Size sweeps at Glow=1.0 (both Forward and Reverse, shrinking within populated region)
+        float glow_rev_step = 0.0f;
+        float glow_size_step = 0.0f;
+        for (size_t b = 0; b < 200; ++b) {
+            if (b == 10)  da.set_reverse(true);
+            if (b == 35)  da.set_size_norm(0.38f);
+            if (b == 60)  da.set_size_norm(0.25f);
+            if (b == 85)  da.set_reverse(false);
+            if (b == 110) da.set_size_norm(0.45f);
+            if (b == 135) da.set_size_norm(0.20f);
+            core.process(in_ptrs, out_ptrs, blk);
+            for (size_t i = 0; i < blk; ++i) {
+                const float st = std::fabs(out_l[i] - prev_l);
+                if (b == 10 || b == 11 || b == 85 || b == 86) glow_rev_step = std::max(glow_rev_step, st);
+                else                                          glow_size_step = std::max(glow_size_step, st);
+                prev_l = out_l[i];
+            }
+        }
+
+        // 28c. Instant MIDI CC Glow jumps (1.0 -> 0.0 -> 1.0)
+        float midi_glow_step = 0.0f;
+        for (size_t b = 0; b < 120; ++b) {
+            if (b == 5)  da.set_drift_depth_norm(0.0f);
+            if (b == 60) da.set_drift_depth_norm(1.0f);
+            core.process(in_ptrs, out_ptrs, blk);
+            for (size_t i = 0; i < blk; ++i) {
+                midi_glow_step = std::max(midi_glow_step, std::fabs(out_l[i] - prev_l));
+                prev_l = out_l[i];
+            }
+        }
+
+        // 28d. Exact 0.25x varispeed updates all 4 tank quadrants of _bin_rms (zero phase-lock!)
+        da.smear().clear();
+        da.smear().inject_wav_burst(short_wav.data(), short_wav.size());
+        da.set_pitch_norm(0.0f); // Exact 0.25x (-2 oct)
+        for (size_t s = 0; s < kSR; s += blk) core.process(in_ptrs, out_ptrs, blk);
+        float quad_min = 1.0f;
+        for (size_t q = 0; q < 4; ++q) {
+            float qsum = 0.0f;
+            for (size_t b = 0; b < 8; ++b) qsum += da.smear().bin_rms(q * 8 + b);
+            quad_min = std::min(quad_min, qsum * 0.125f);
+        }
+        da.set_pitch_norm(0.5f);
+
+        std::printf("Smear Round-1 regressions: ShortWav_step=%.4f | Glow1Rev_step=%.4f | Glow1Size_step=%.4f | MidiGlow_step=%.4f | QtrSpdQuadMin=%.4f\n",
+                    short_wav_step, glow_rev_step, glow_size_step, midi_glow_step, quad_min);
+        assert(short_wav_step < 0.04f);
+        assert(glow_rev_step < 0.02f);
+        assert(glow_size_step < 0.045f);
+        assert(midi_glow_step < 0.025f);
+        assert(quad_min > 0.005f);
+        std::printf("[PASS] All Smear Round-1 adversarial regressions verified clean.\n");
     }
 
     std::printf("\nAll spotykach-cosmos DSP verification tests PASSED!\n");

@@ -24,16 +24,23 @@ public:
 
     void init(const float sample_rate, const uint32_t seed_salt = 0x6D2B79F5u);
 
-    // Destructive per-frame tape wear applied directly to SDRAM loop buffer
+    // Destructive per-frame tape wear applied directly to SDRAM loop/tank buffer
+    // (map_offset / map_span allow SmearEngine's 4 tank lines to partition the 256-bin oxide map cleanly)
     void erode_frame(StereoFrame* buf,
                      const size_t loop_len,
                      const int32_t idx,
                      const float weight,
                      const float rate_scale = 1.0f,
-                     const bool drive_only = false);
+                     const bool drive_only = false,
+                     const size_t map_offset = 0,
+                     const size_t map_span = kHealthBins);
 
     // Fresh live recording re-magnetizes the local oxide health bin
-    void restore_health_at(const size_t loop_len, const int32_t idx, const float amount);
+    void restore_health_at(const size_t loop_len,
+                           const int32_t idx,
+                           const float amount,
+                           const size_t map_offset = 0,
+                           const size_t map_span = kHealthBins);
 
     // Resets physical tape defect topology and restores oxide health to 100%
     void reset_tape();

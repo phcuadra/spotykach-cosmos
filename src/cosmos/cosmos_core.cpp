@@ -7,14 +7,15 @@ using namespace spotykach;
 
 namespace {
 
-static constexpr float kSoftLimitKnee   = 0.75f;   // Soft limiter knee (-2.5 dBFS); asymptotically approaches 1.0
-static constexpr float kSoftLimitMargin = 1.0f - kSoftLimitKnee;
-static constexpr float kCvDeadband      = 0.01f;   // 1% bipolar crossfade CV deadband
-static constexpr float kHybridBleedMax  = 0.45f;   // Max Reel -> Cosmos coupled feedback bleed at Blur = 1.0
-static constexpr float kHybridBleedSlew = 0.0014f; // ~15 ms 1-pole slew @ 48 kHz (zero start/stop tick)
-static constexpr float kCoupleRampStep  = 1.0f / (0.0035f * kSampleRate); // 3.5 ms linear ramp (finishes inside 5 ms SD mute)
-static constexpr float kFlakeVcaGain    = 1.45f;   // Boosts active shedding signal to reach full VCA opening
-static constexpr float kCraterVcaGain   = 1.10f;   // Mild concave boost so 35-70% erosion opens wide windows
+static constexpr float kSoftLimitKnee      = 0.75f;   // Soft limiter knee (-2.5 dBFS); asymptotically approaches 1.0
+static constexpr float kSoftLimitMargin    = 1.0f - kSoftLimitKnee;
+static constexpr float kCvDeadband         = 0.01f;   // 1% bipolar crossfade CV deadband
+static constexpr float kHybridBleedMax     = 0.45f;   // Max Reel -> Cosmos coupled feedback bleed at Blur = 1.0
+static constexpr float kHybridSmearBleedMax = 0.35f;  // Max Reel/Cosmos -> Smear coupled diffuser send at Blur = 1.0
+static constexpr float kHybridBleedSlew    = 0.0014f; // ~15 ms 1-pole slew @ 48 kHz (zero start/stop tick)
+static constexpr float kCoupleRampStep     = 1.0f / (0.0035f * kSampleRate); // 3.5 ms linear ramp (finishes inside 5 ms SD mute)
+static constexpr float kFlakeVcaGain       = 1.45f;   // Boosts active shedding signal to reach full VCA opening
+static constexpr float kCraterVcaGain      = 1.10f;   // Mild concave boost so 35-70% erosion opens wide windows
 
 inline float clamp01(const float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
 
@@ -26,6 +27,16 @@ inline float soft_limit(const float x)
     const float excess = ax - kSoftLimitKnee;
     const float limited = kSoftLimitKnee + kSoftLimitMargin * (excess / (kSoftLimitMargin + excess));
     return x < 0.0f ? -limited : limited;
+}
+
+inline bool deck_mode_audio_ready(const CosmosDeck& deck, const CosmosDeck::EngineMode mode)
+{
+    switch (mode) {
+        case CosmosDeck::EngineMode::Cosmos: return deck.needs_cosmos_audio();
+        case CosmosDeck::EngineMode::Reel:   return deck.needs_reel_audio();
+        case CosmosDeck::EngineMode::Smear:  return deck.needs_smear_audio();
+    }
+    return false;
 }
 
 } // namespace
@@ -40,8 +51,8 @@ _hybrid_bleed_ba { 0.0f },
 _couple_env      { 0.0f },
 _palimpsest_mix  { 0.0f },
 _active_coupled  { false },
-_active_a_reel   { false },
-_active_b_reel   { false },
+_active_a_mode   { CosmosDeck::EngineMode::Cosmos },
+_active_b_mode   { CosmosDeck::EngineMode::Cosmos },
 _b_donor_mode    { false },
 _frozen          { false }
 {}
@@ -56,8 +67,8 @@ void CosmosCore::init(const Params& p)
     _couple_env = 0.0f;
     _palimpsest_mix = 0.0f;
     _active_coupled = false;
-    _active_a_reel = false;
-    _active_b_reel = false;
+    _active_a_mode = CosmosDeck::EngineMode::Cosmos;
+    _active_b_mode = CosmosDeck::EngineMode::Cosmos;
     _b_donor_mode = false;
 
     for (uint8_t d = 0; d < kDecksCount; ++d) {
@@ -68,6 +79,7 @@ void CosmosCore::init(const Params& p)
         dp.line1_buf = p.line_bufs[d * 2 + 1];
         dp.line_capacity = p.line_capacity;
         dp.hall_buf = p.hall_bufs[d];
+        dp.smear_buf = p.smear_bufs[d];
         _decks[d].init(dp);
     }
 }
@@ -84,6 +96,7 @@ void CosmosCore::set_crossfade_mod(const float bipolar)
 
 void CosmosCore::process(const float* const* in, float** out, const size_t size)
 {
+    using Mode = CosmosDeck::EngineMode;
     auto& deck_a = _decks[0];
     auto& deck_b = _decks[1];
 
@@ -96,19 +109,22 @@ void CosmosCore::process(const float* const* in, float** out, const size_t size)
     if (!load_b) deck_b.apply_pending_controls();
 
     const bool want_coupled = (_coupling == CouplingMode::Coupled4Line);
-    const bool want_a_reel  = deck_a.is_audio_reel_mode();
-    const bool want_b_reel  = deck_b.is_audio_reel_mode();
-    // Hold Phantom Donor target steady while Deck B is load-muting/loading
-    const bool want_b_donor = (!load_b && !muting_b) ? deck_b.is_muted() : _b_donor_mode;
+    const Mode want_a_mode  = deck_a.audio_engine_mode();
+    const Mode want_b_mode  = deck_b.audio_engine_mode();
+    // Hold Phantom Donor target steady while Deck B is load-muting/loading (only applies to Cosmos+Cosmos)
+    const bool want_cos_cos = want_coupled && want_a_mode == Mode::Cosmos && want_b_mode == Mode::Cosmos;
+    const bool want_b_donor = want_cos_cos
+                                  ? ((!load_b && !muting_b) ? deck_b.is_muted() : _b_donor_mode)
+                                  : false;
 
     // If an immediate=true mode jump or SD load removed the outgoing topology's audio source,
     // reset _couple_env to 0 so the new topology ramps smoothly up without reading stale silence.
+    const bool active_pair_no_cross = (_active_a_mode == Mode::Reel  && _active_b_mode == Mode::Reel)
+                                   || (_active_a_mode == Mode::Smear && _active_b_mode == Mode::Smear);
     const bool old_sources_valid = !load_a && !load_b
         && (!_active_coupled
-            || (!_active_a_reel && !_active_b_reel && deck_a.needs_cosmos_audio() && deck_b.needs_cosmos_audio())
-            || ( _active_a_reel && !_active_b_reel && deck_a.needs_reel_audio()   && deck_b.needs_cosmos_audio())
-            || (!_active_a_reel &&  _active_b_reel && deck_a.needs_cosmos_audio() && deck_b.needs_reel_audio())
-            || ( _active_a_reel &&  _active_b_reel));
+            || active_pair_no_cross
+            || (deck_mode_audio_ready(deck_a, _active_a_mode) && deck_mode_audio_ready(deck_b, _active_b_mode)));
     if (!old_sources_valid) {
         _couple_env = 0.0f;
     }
@@ -132,40 +148,46 @@ void CosmosCore::process(const float* const* in, float** out, const size_t size)
         if (!load_a) deck_a.begin_sample(dry, _frozen);
         if (!load_b) deck_b.begin_sample(dry, _frozen);
 
-        const bool cos_a  = !load_a && deck_a.needs_cosmos_audio();
-        const bool cos_b  = !load_b && deck_b.needs_cosmos_audio();
-        const bool reel_a = !load_a && deck_a.needs_reel_audio();
-        const bool reel_b = !load_b && deck_b.needs_reel_audio();
+        const bool cos_a   = !load_a && deck_a.needs_cosmos_audio();
+        const bool cos_b   = !load_b && deck_b.needs_cosmos_audio();
+        const bool reel_a  = !load_a && deck_a.needs_reel_audio();
+        const bool reel_b  = !load_b && deck_b.needs_reel_audio();
+        const bool smear_a = !load_a && deck_a.needs_smear_audio();
+        const bool smear_b = !load_b && deck_b.needs_smear_audio();
 
         // 1. Read active Cosmos stereo drifting lines (feedback taps + ahead-of-head shimmer taps)
         StereoFrame a0{}, a1{}, b0{}, b1{};
         StereoFrame sh_a0{}, sh_a1{}, sh_b0{}, sh_b1{};
         if (cos_a) deck_a.read_lines(a0, a1, sh_a0, sh_a1);
         if (cos_b) deck_b.read_lines(b0, b1, sh_b0, sh_b1);
+        const StereoFrame cos_a_wet = cos_a ? deck_a.render_cosmos_wet(sh_a0, sh_a1) : StereoFrame { 0.0f, 0.0f };
+        const StereoFrame cos_b_wet = cos_b ? deck_b.render_cosmos_wet(sh_b0, sh_b1) : StereoFrame { 0.0f, 0.0f };
 
-        // 2. Process active Reel stereo engines (ready before feedback routing so Hybrid Coupled can bleed Reel -> Cosmos)
+        // 2. Process active Reel stereo engines (ready before feedback/Smear routing for Melt-In & Hybrid Coupled)
         StereoFrame reel_a_wet{}, reel_b_wet{};
         if (reel_a) reel_a_wet = deck_a.process_reel(dry, _frozen);
         if (reel_b) reel_b_wet = deck_b.process_reel(dry, _frozen);
 
         // Smooth 3.5 ms cross-deck coupling envelope for SD WAV loads AND live routing switches
-        // (Coupled4Line <-> Independent, Cosmos <-> Reel, and Alt+Play B Phantom Donor).
+        // (Coupled4Line <-> Independent, Cosmos <-> Reel <-> Smear, and Alt+Play B Phantom Donor).
         const bool routing_diff = (_active_coupled != want_coupled)
-                               || (_active_a_reel  != want_a_reel)
-                               || (_active_b_reel  != want_b_reel)
+                               || (_active_a_mode  != want_a_mode)
+                               || (_active_b_mode  != want_b_mode)
                                || (_b_donor_mode   != want_b_donor);
         if (_couple_env <= 0.0f && !load_blocked && routing_diff) {
             _active_coupled = want_coupled;
-            _active_a_reel  = want_a_reel;
-            _active_b_reel  = want_b_reel;
+            _active_a_mode  = want_a_mode;
+            _active_b_mode  = want_b_mode;
             _b_donor_mode   = want_b_donor;
         }
 
         const bool still_diff = (_active_coupled != want_coupled)
-                             || (_active_a_reel  != want_a_reel)
-                             || (_active_b_reel  != want_b_reel)
+                             || (_active_a_mode  != want_a_mode)
+                             || (_active_b_mode  != want_b_mode)
                              || (_b_donor_mode   != want_b_donor);
-        const bool active_has_cross = _active_coupled && !(_active_a_reel && _active_b_reel);
+        const bool active_has_cross = _active_coupled
+                                   && !(_active_a_mode == Mode::Reel  && _active_b_mode == Mode::Reel)
+                                   && !(_active_a_mode == Mode::Smear && _active_b_mode == Mode::Smear);
         const float target_couple = (!load_blocked && !still_diff && active_has_cross) ? 1.0f : 0.0f;
         if (_couple_env < target_couple) {
             _couple_env = std::fmin(1.0f, _couple_env + kCoupleRampStep);
@@ -175,17 +197,69 @@ void CosmosCore::process(const float* const* in, float** out, const size_t size)
         }
 
         // Smooth Hybrid Coupled bleed (~15 ms slew) using latched routing
-        const bool hybrid_ab = _active_coupled && !load_a && !load_b && _active_a_reel && !_active_b_reel;
-        const bool hybrid_ba = _active_coupled && !load_a && !load_b && !_active_a_reel && _active_b_reel;
-        const float target_bleed_ab = (hybrid_ab && deck_a.reel().play_gate_active()) ? (bb * kHybridBleedMax) : 0.0f;
-        const float target_bleed_ba = (hybrid_ba && deck_b.reel().play_gate_active()) ? (ba * kHybridBleedMax) : 0.0f;
+        float target_bleed_ab = 0.0f;
+        float target_bleed_ba = 0.0f;
+        if (_active_coupled && !load_a && !load_b) {
+            if (_active_a_mode == Mode::Reel && _active_b_mode == Mode::Cosmos && deck_a.reel().play_gate_active()) {
+                target_bleed_ab = bb * kHybridBleedMax;
+            }
+            else if (_active_a_mode == Mode::Reel && _active_b_mode == Mode::Smear && deck_a.reel().play_gate_active()) {
+                target_bleed_ab = bb * kHybridSmearBleedMax;
+            }
+            else if (_active_a_mode == Mode::Cosmos && _active_b_mode == Mode::Smear) {
+                target_bleed_ab = bb * kHybridSmearBleedMax;
+            }
+
+            if (_active_b_mode == Mode::Reel && _active_a_mode == Mode::Cosmos && deck_b.reel().play_gate_active()) {
+                target_bleed_ba = ba * kHybridBleedMax;
+            }
+            else if (_active_b_mode == Mode::Reel && _active_a_mode == Mode::Smear && deck_b.reel().play_gate_active()) {
+                target_bleed_ba = ba * kHybridSmearBleedMax;
+            }
+            else if (_active_b_mode == Mode::Cosmos && _active_a_mode == Mode::Smear) {
+                target_bleed_ba = ba * kHybridSmearBleedMax;
+            }
+        }
         _hybrid_bleed_ab += kHybridBleedSlew * (target_bleed_ab - _hybrid_bleed_ab);
         _hybrid_bleed_ba += kHybridBleedSlew * (target_bleed_ba - _hybrid_bleed_ba);
 
-        // 3. Compute Blur cross-feedback routing for active Cosmos lines
+        // 3. Process active Smear Reverb stereo engines (with Melt-In and Hybrid Coupled Reel/Cosmos -> Smear sends)
+        StereoFrame smear_a_wet{}, smear_b_wet{};
+        if (smear_a) {
+            StereoFrame coupled_a { 0.0f, 0.0f };
+            if (_active_coupled && !load_a && !load_b && _active_a_mode == Mode::Smear) {
+                const float b = _hybrid_bleed_ba * _couple_env;
+                if (b > 1e-4f) {
+                    if (_active_b_mode == Mode::Reel && reel_b) {
+                        coupled_a = { reel_b_wet.l * b, reel_b_wet.r * b };
+                    }
+                    else if (_active_b_mode == Mode::Cosmos && cos_b) {
+                        coupled_a = { cos_b_wet.l * b, cos_b_wet.r * b };
+                    }
+                }
+            }
+            smear_a_wet = deck_a.process_smear(dry, cos_a_wet, reel_a_wet, coupled_a, _frozen);
+        }
+        if (smear_b) {
+            StereoFrame coupled_b { 0.0f, 0.0f };
+            if (_active_coupled && !load_a && !load_b && _active_b_mode == Mode::Smear) {
+                const float b = _hybrid_bleed_ab * _couple_env;
+                if (b > 1e-4f) {
+                    if (_active_a_mode == Mode::Reel && reel_a) {
+                        coupled_b = { reel_a_wet.l * b, reel_a_wet.r * b };
+                    }
+                    else if (_active_a_mode == Mode::Cosmos && cos_a) {
+                        coupled_b = { cos_a_wet.l * b, cos_a_wet.r * b };
+                    }
+                }
+            }
+            smear_b_wet = deck_b.process_smear(dry, cos_b_wet, reel_b_wet, coupled_b, _frozen);
+        }
+
+        // 4. Compute Blur cross-feedback routing for active Cosmos lines
         StereoFrame fb_a0{}, fb_a1{}, fb_b0{}, fb_b1{};
         if (_active_coupled && !load_a && !load_b) {
-            if (!_active_a_reel && !_active_b_reel && cos_a && cos_b) {
+            if (_active_a_mode == Mode::Cosmos && _active_b_mode == Mode::Cosmos && cos_a && cos_b) {
                 if (_b_donor_mode) {
                     // Cross-deck Phantom Donor: muted Deck B silently bleeds into Deck A via Blur x Drift
                     deck_a.route_internal_blur_cs(ka, a0, a1, fb_a0, fb_a1);
@@ -216,7 +290,7 @@ void CosmosCore::process(const float* const* in, float** out, const size_t size)
                     BlurMatrix::mix2_cs(kc_cur, ta1, tb1, fb_a1, fb_b1);
                 }
             }
-            else if (_active_a_reel && !_active_b_reel && reel_a && cos_b) {
+            else if (_active_a_mode == Mode::Reel && _active_b_mode == Mode::Cosmos && reel_a && cos_b) {
                 // Hybrid Coupled: active Reel A stereo output blooms smoothly into Cosmos B's drifting lines
                 if (cos_a) deck_a.route_internal_blur_cs(ka, a0, a1, fb_a0, fb_a1);
                 deck_b.route_internal_blur_cs(kb, b0, b1, fb_b0, fb_b1);
@@ -229,7 +303,7 @@ void CosmosCore::process(const float* const* in, float** out, const size_t size)
                     fb_b1.r = fb_b1.r * keep + reel_a_wet.r * b;
                 }
             }
-            else if (!_active_a_reel && _active_b_reel && cos_a && reel_b) {
+            else if (_active_a_mode == Mode::Cosmos && _active_b_mode == Mode::Reel && cos_a && reel_b) {
                 // Hybrid Coupled: active Reel B stereo output blooms smoothly into Cosmos A's drifting lines
                 deck_a.route_internal_blur_cs(ka, a0, a1, fb_a0, fb_a1);
                 if (cos_b) deck_b.route_internal_blur_cs(kb, b0, b1, fb_b0, fb_b1);
@@ -243,7 +317,7 @@ void CosmosCore::process(const float* const* in, float** out, const size_t size)
                 }
             }
             else {
-                // Both decks in Reel mode (or fallback if a source ended mid-block)
+                // Smear hybrid pairs, dual Reel, dual Smear, or fallback if a source ended mid-block
                 if (cos_a) deck_a.route_internal_blur_cs(ka, a0, a1, fb_a0, fb_a1);
                 if (cos_b) deck_b.route_internal_blur_cs(kb, b0, b1, fb_b0, fb_b1);
             }
@@ -253,20 +327,18 @@ void CosmosCore::process(const float* const* in, float** out, const size_t size)
             if (cos_b) deck_b.route_internal_blur_cs(kb, b0, b1, fb_b0, fb_b1);
         }
 
-        // 4. Advance Cosmos playheads and write feedback + destructive Disintegration + live recording
+        // 5. Advance Cosmos playheads and write feedback + destructive Disintegration + live recording
         if (cos_a) deck_a.write_lines(fb_a0, fb_a1, dry, _frozen);
         if (cos_b) deck_b.write_lines(fb_b0, fb_b1, dry, _frozen);
 
-        // 5. Render post-loop per-deck stereo outputs (Mode crossfade, SupCom comp, shared Flux Hall/Filter, Dry/Wet)
+        // 6. Render post-loop per-deck stereo outputs (3-way Mode crossfade, SupCom comp, shared Flux FX, Dry/Wet)
         //    While loading a WAV from SD card, keep live dry pass-through continuous so input never clicks.
-        const StereoFrame cos_a_wet = cos_a ? deck_a.render_cosmos_wet(sh_a0, sh_a1) : StereoFrame { 0.0f, 0.0f };
-        const StereoFrame cos_b_wet = cos_b ? deck_b.render_cosmos_wet(sh_b0, sh_b1) : StereoFrame { 0.0f, 0.0f };
         const float dry_a = 1.0f - deck_a.dry_wet_norm();
         const float dry_b = 1.0f - deck_b.dry_wet_norm();
         const StereoFrame out_a = load_a ? StereoFrame { dry.l * dry_a, dry.r * dry_a }
-                                         : deck_a.render_deck_output(cos_a_wet, reel_a_wet, dry);
+                                         : deck_a.render_deck_output(cos_a_wet, reel_a_wet, smear_a_wet, dry);
         const StereoFrame out_b = load_b ? StereoFrame { dry.l * dry_b, dry.r * dry_b }
-                                         : deck_b.render_deck_output(cos_b_wet, reel_b_wet, dry);
+                                         : deck_b.render_deck_output(cos_b_wet, reel_b_wet, smear_b_wet, dry);
 
         // 6. Master crossfade or Palimpsest Oxide-Gate VCA mix (3.5 ms click-free route transition)
         const float xf = _xfade_smooth.process(xf_target);

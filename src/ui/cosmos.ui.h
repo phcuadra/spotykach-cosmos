@@ -114,6 +114,7 @@ private:
     std::array<MValue, kDecksCount> _blur;
     std::array<MValue, kDecksCount> _pitch;
     std::array<MValue, kDecksCount> _line2_ratio;
+    std::array<MValue, kDecksCount> _smear_damp;
     std::array<MValue, kDecksCount> _supcom;
     std::array<MValue, kDecksCount> _drift_rate;
     std::array<MValue, kDecksCount> _drift_depth;

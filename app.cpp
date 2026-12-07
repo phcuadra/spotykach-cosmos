@@ -103,7 +103,10 @@ void AppImpl::Init()
     cp.sample_rate = kSampleRate;
     for (size_t i = 0; i < kTotalLines; ++i) cp.line_bufs[i] = pool.line_buffer(i);
     cp.line_capacity = pool.line_capacity();
-    for (size_t d = 0; d < kDecksCount; ++d) cp.hall_bufs[d] = pool.hall_buffer(d);
+    for (size_t d = 0; d < kDecksCount; ++d) {
+        cp.hall_bufs[d] = pool.hall_buffer(d);
+        cp.smear_bufs[d] = pool.smear_buffer(d);
+    }
     _core.init(cp);
 
     _ui.init();

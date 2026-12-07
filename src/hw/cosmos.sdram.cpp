@@ -37,14 +37,23 @@ static float* _hall_bufs[kDecksCount] = {
     _hall_buf_b
 };
 
+// 2 x SmearEngine 4-line stereo FDN tanks (~3.07 MB each = ~6.15 MB total in SDRAM, cache-staggered)
+static StereoFrame DSY_SDRAM_BSS ALIGN32K _smear_buf_a[aligned32k(SmearEngine::kRequiredFrames + 64)];
+static StereoFrame DSY_SDRAM_BSS ALIGN32K _smear_buf_b[aligned32k(SmearEngine::kRequiredFrames + 64)];
+
+static StereoFrame* _smear_bufs[kDecksCount] = {
+    _smear_buf_a + 32 * 0,
+    _smear_buf_b + 32 * 4
+};
+
 // SD card chunk buffer & unused cue scratch
 static uint8_t DSY_SDRAM_BSS ALIGN32 _card_buf[Card::kChunk];
 static size_t  DSY_SDRAM_BSS ALIGN32 _cue_scratch[kMaxSlicePointCount];
 
 CosmosSDRAM::CosmosSDRAM()
 {
-    // DriftingLine::init() and GiantHall::init() zero their assigned buffers on startup;
-    // avoid zeroing 31 MB of SDRAM twice at boot.
+    // DriftingLine::init(), GiantHall::init(), and SmearEngine::init() zero their assigned buffers on startup;
+    // avoid zeroing ~37 MB of SDRAM twice at boot.
 }
 
 StereoFrame* CosmosSDRAM::line_buffer(const size_t idx) const
@@ -57,6 +66,12 @@ float* CosmosSDRAM::hall_buffer(const size_t deck_idx) const
 {
     assert(deck_idx < kDecksCount);
     return _hall_bufs[deck_idx];
+}
+
+StereoFrame* CosmosSDRAM::smear_buffer(const size_t deck_idx) const
+{
+    assert(deck_idx < kDecksCount);
+    return _smear_bufs[deck_idx];
 }
 
 uint8_t* CosmosSDRAM::card_buffer() const

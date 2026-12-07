@@ -8,11 +8,13 @@
 #include "stereo_frame.h"
 #include "drifting_line.h"
 #include "reel_engine.h"
+#include "smear_engine.h"
 #include "chaotic_drift.h"
 #include "blur_matrix.h"
 #include "sup_com.h"
 #include "giant_hall.h"
 #include "dsp/filter.h"
+#include "dsp/bbd_chorus.h"
 #include "dsp/softswitch.h"
 #include "dsp/smooth.h"
 
@@ -22,7 +24,8 @@ class CosmosDeck {
 public:
     enum class EngineMode : uint8_t {
         Cosmos = 0,
-        Reel = 1
+        Reel = 1,
+        Smear = 2
     };
 
     enum class LengthScale : uint8_t {
@@ -34,13 +37,14 @@ public:
     enum class GritMode : uint8_t {
         Strata = 0,       // Per-line natural pass-count aging (short line crumbles faster)
         SyncAge = 1,      // Wall-clock normalized aging across coprime lines
-        PhantomBleed = 2, // Line 2 muted from output; bleeds into Line 1 via Blur x Drift
+        PhantomBleed = 2, // Subsurface pristine donor bleeding into eroding foreground via Blur x Drift
         TapeDrive = 3     // Warm analog tape drive + gentle patina without deep dropouts
     };
 
     enum class FluxMode : uint8_t {
         GiantHall = 0,
-        Filter = 1
+        Filter = 1,
+        BbdChorus = 2
     };
 
     struct Params {
@@ -50,6 +54,7 @@ public:
         StereoFrame* line1_buf;
         size_t line_capacity;
         float* hall_buf;
+        StereoFrame* smear_buf = nullptr;
     };
 
     CosmosDeck();
@@ -60,14 +65,26 @@ public:
 
     DeckRef ref() const { return _ref; }
 
-    // Per-deck performance mode switch: Cosmos (2-line asynchronous looper) vs. Reel (stereo tape reel looper)
+    // Per-deck 3-way mode switch: Cosmos (2-line looper) / Reel (stereo tape slicer) / Smear (giant smearing reverb)
     void set_engine_mode(const EngineMode mode, const bool immediate = false);
     EngineMode engine_mode() const { return _req_engine_mode.load(std::memory_order_relaxed); }
+    EngineMode audio_engine_mode() const { return _engine_mode; }
     bool is_reel_mode() const { return _req_engine_mode.load(std::memory_order_relaxed) == EngineMode::Reel; }
+    bool is_smear_mode() const { return _req_engine_mode.load(std::memory_order_relaxed) == EngineMode::Smear; }
     bool is_audio_reel_mode() const { return _engine_mode == EngineMode::Reel; }
-    bool is_mode_xfading() const { return _mode_mix > 0.0f && _mode_mix < 1.0f; }
-    bool needs_cosmos_audio() const { return _engine_mode == EngineMode::Cosmos || _mode_mix < 1.0f; }
-    bool needs_reel_audio() const { return _engine_mode == EngineMode::Reel || _mode_mix > 0.0f; }
+    bool is_audio_smear_mode() const { return _engine_mode == EngineMode::Smear; }
+    bool is_mode_xfading() const { return _mode_w[static_cast<size_t>(_engine_mode)] < 1.0f; }
+    bool needs_cosmos_audio() const {
+        return _engine_mode == EngineMode::Cosmos || _mode_w[0] > 0.0f
+            || (_melt_env > 0.0f && _melt_src == EngineMode::Cosmos);
+    }
+    bool needs_reel_audio() const {
+        return _engine_mode == EngineMode::Reel || _mode_w[1] > 0.0f
+            || (_melt_env > 0.0f && _melt_src == EngineMode::Reel);
+    }
+    bool needs_smear_audio() const {
+        return _engine_mode == EngineMode::Smear || _mode_w[2] > 0.0f;
+    }
 
     // Exclusive SDRAM lock during SD card WAV load/finalize (pauses audio ISR line access cleanly)
     void set_load_muting(const bool muting) { _load_muting.store(muting, std::memory_order_release); }
@@ -94,8 +111,10 @@ public:
 
     void set_pitch_norm(const float norm);
     void set_voct_mult(const float mult);
-    void set_line2_interval_norm(const float norm); // Alt+Pitch snapped musical ratio
+    void set_line2_interval_norm(const float norm); // Alt+Pitch snapped musical ratio (Cosmos)
     uint8_t line2_interval_idx() const { return _line2_interval_idx; }
+    void set_smear_damping_norm(const float norm);  // Alt+Pitch tank brightness/damping (Smear)
+    float smear_damping_norm() const { return _req_smear_damp; }
 
     void set_supcom_norm(const float norm);
     void set_drift_rate_norm(const float norm);
@@ -114,6 +133,8 @@ public:
     void retrigger_reel() { _reel.retrigger(); }
     const ReelEngine& reel() const { return _reel; }
     ReelEngine& reel() { return _reel; }
+    const SmearEngine& smear() const { return _smear; }
+    SmearEngine& smear() { return _smear; }
 
     // Transport & performance gestures
     void toggle_record();
@@ -147,7 +168,7 @@ public:
     float grit_patch() const { return _lines[0].disintegrator().character(); }
     float grit_wear() const { return _lines[0].disintegrator().mix(); }
 
-    // Flux (GiantHall / Live HPF-LPF Filter)
+    // Flux (GiantHall / Live HPF-LPF Filter / BBD Stereo Chorus)
     FluxMode flux_mode() const { return _flux_mode; }
     void set_flux_mode(const FluxMode mode);
     void switch_flux_mode();
@@ -155,17 +176,29 @@ public:
     void toggle_flux_lock();
     bool is_flux_on() const { return _flux_switch.is_on(); }
 
-    void set_flux_param1(const float norm); // Hall decay / Filter cutoff
-    void set_flux_param2(const float norm); // Hall damping / Filter Q
+    void set_flux_param1(const float norm); // Hall decay / Filter cutoff / Chorus rate
+    void set_flux_param2(const float norm); // Hall damping / Filter Q / Chorus depth+warmth
     void set_flux_mix(const float norm);
-    float flux_param1() const { return _flux_mode == FluxMode::GiantHall ? _hall.decay() : _req_filt_cutoff; }
-    float flux_param2() const { return _flux_mode == FluxMode::GiantHall ? _hall.damping() : _req_filt_q; }
-    float flux_mix() const { return _flux_mode == FluxMode::GiantHall ? _hall.mix() : _req_filt_mix; }
+    float flux_param1() const {
+        if (_flux_mode == FluxMode::GiantHall) return _hall.decay();
+        if (_flux_mode == FluxMode::Filter)    return _req_filt_cutoff;
+        return _req_chor_rate;
+    }
+    float flux_param2() const {
+        if (_flux_mode == FluxMode::GiantHall) return _hall.damping();
+        if (_flux_mode == FluxMode::Filter)    return _req_filt_q;
+        return _req_chor_depth;
+    }
+    float flux_mix() const {
+        if (_flux_mode == FluxMode::GiantHall) return _hall.mix();
+        if (_flux_mode == FluxMode::Filter)    return _req_filt_mix;
+        return _req_chor_mix;
+    }
 
     // WAV seeding (SD card load)
     void finalize_loaded_wav(const size_t loaded_frames, const bool line2_only);
 
-    // Split per-sample stages (orchestrated by CosmosCore so 4x4 coupled Blur & Hybrid Reel/Cosmos work seamlessly)
+    // Split per-sample stages (orchestrated by CosmosCore so 4x4 coupled Blur & Hybrid modes work seamlessly)
     void apply_pending_controls();
     void begin_sample(const StereoFrame& dry_in, const bool frozen = false);
     void read_lines(StereoFrame& fb0, StereoFrame& fb1, StereoFrame& out0, StereoFrame& out1);
@@ -174,7 +207,16 @@ public:
     void route_internal_blur_cs(const BlurMatrix::Coeff& k, const StereoFrame& r0, const StereoFrame& r1, StereoFrame& fb0, StereoFrame& fb1);
     void write_lines(const StereoFrame& fb_in0, const StereoFrame& fb_in1, const StereoFrame& dry_in, const bool frozen);
     StereoFrame process_reel(const StereoFrame& dry_in, const bool frozen);
+    StereoFrame process_smear(const StereoFrame& dry_in,
+                              const StereoFrame& cos_wet,
+                              const StereoFrame& reel_wet,
+                              const StereoFrame& coupled_in,
+                              const bool frozen);
     StereoFrame render_cosmos_wet(const StereoFrame& r0, const StereoFrame& r1);
+    StereoFrame render_deck_output(const StereoFrame& cos_wet,
+                                   const StereoFrame& reel_wet,
+                                   const StereoFrame& smear_wet,
+                                   const StereoFrame& dry_in);
     StereoFrame render_deck_output(const StereoFrame& cos_wet, const StereoFrame& reel_wet, const StereoFrame& dry_in);
     StereoFrame render_output(const StereoFrame& r0, const StereoFrame& r1, const StereoFrame& dry_in);
 
@@ -193,18 +235,21 @@ private:
     void _update_lengths(const bool hard = false);
     void _update_speeds();
 
-    static constexpr int32_t kModeXfadeSamples = 1920; // 40 ms click-free Cosmos <-> Reel crossfade @ 48 kHz
+    static constexpr int32_t kModeXfadeSamples = 1920; // 40 ms click-free Cosmos <-> Reel <-> Smear crossfade @ 48 kHz
     static constexpr float   kModeXfadeStep    = 1.0f / static_cast<float>(kModeXfadeSamples);
+    static constexpr float   kMeltStep         = 1.0f / (0.35f * kSampleRate); // 350 ms Melt-In feed into Smear
 
     DeckRef _ref;
     float   _sample_rate;
 
     std::array<DriftingLine, kLinesPerDeck> _lines;
-    ReelEngine _reel;
+    ReelEngine  _reel;
+    SmearEngine _smear;
     std::array<ChaoticDrift, kLinesPerDeck> _drift;
-    SupCom     _supcom;
-    GiantHall  _hall;
-    Filter     _filter;
+    SupCom      _supcom;
+    GiantHall   _hall;
+    Filter      _filter;
+    BbdChorus   _chorus;
 
     SoftSwitch _rec_switch;
     SoftSwitch _mute_switch;
@@ -233,6 +278,8 @@ private:
     std::atomic<bool>       _req_muted;
     std::atomic<bool>       _mute_dirty;
     std::atomic<bool>       _filt_dirty;
+    std::atomic<bool>       _chor_dirty;
+    std::atomic<bool>       _smear_damp_dirty;
     std::atomic<bool>       _load_muting;
     std::atomic<bool>       _loading;
 
@@ -241,9 +288,18 @@ private:
     float   _req_filt_mix;    // Staged Filter mix [0..1] applied atomically on audio thread
     bool    _filter_active;   // Tracks active Filter processing so biquad state clears on idle
 
-    float   _mode_mix;       // Continuous [0 = Cosmos .. 1 = Reel] 40 ms crossfade state
-    float   _phantom_fb_mix; // Continuous [0 = Givens .. 1 = PhantomBleed] 4 ms feedback crossfade
-    float   _flux_mode_mix;  // Continuous [0 = GiantHall .. 1 = Filter] 4 ms Flux mode crossfade
+    float   _req_chor_rate;   // Staged BbdChorus rate [0..1] applied atomically on audio thread
+    float   _req_chor_depth;  // Staged BbdChorus depth [0..1] applied atomically on audio thread
+    float   _req_chor_mix;    // Staged BbdChorus mix [0..1] applied atomically on audio thread
+    bool    _chorus_active;   // Tracks active BbdChorus processing so delay line clears on idle
+
+    float   _req_smear_damp;  // Staged Smear Alt+Pitch tank damping [0..1]
+
+    float      _mode_w[3];       // Continuous 40 ms crossfade weights [Cosmos, Reel, Smear]
+    float      _melt_env;        // 250 ms cosine-tapered Melt-In send when flipping Cosmos/Reel -> Smear
+    EngineMode _melt_src;        // Source engine feeding Melt-In into Smear
+    float      _phantom_fb_mix;  // Continuous [0 = Givens .. 1 = PhantomBleed] 4 ms feedback crossfade
+    float      _flux_w[3];       // Continuous 4 ms Flux mode weights [GiantHall, Filter, BbdChorus]
 
     // Per-sample shared control state computed once in begin_sample()
     float   _cur_rec_gate;
@@ -262,6 +318,8 @@ private:
     float  _dry_wet_norm;
     float  _pitch_norm;
     float  _voct_mult;
+    float  _drift_rate_norm;
+    float  _drift_depth_norm;
     uint8_t _line2_interval_idx;
 
     bool _rec_on;

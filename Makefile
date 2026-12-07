@@ -54,6 +54,6 @@ test:
 		-Itests/stub -Isrc -I$(DAISYSP_DIR)/Source \
 		tests/test_cosmos.cpp \
 		$(wildcard src/cosmos/*.cpp) \
-		src/dsp/hann.cpp src/dsp/biquad.cpp src/dsp/filter.cpp \
+		src/dsp/hann.cpp src/dsp/biquad.cpp src/dsp/filter.cpp src/dsp/bbd_chorus.cpp \
 		-o build/test_cosmos
 	./build/test_cosmos

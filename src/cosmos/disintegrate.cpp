@@ -222,19 +222,33 @@ float Disintegrate::mean_health() const
     return sum * (1.0f / static_cast<float>(kHealthBins));
 }
 
-void Disintegrate::restore_health_at(const size_t loop_len, const int32_t idx, const float amount)
+void Disintegrate::restore_health_at(const size_t loop_len,
+                                     const int32_t idx,
+                                     const float amount,
+                                     const size_t map_offset,
+                                     const size_t map_span)
 {
-    if (loop_len < 8 || amount <= 0.0001f) return;
-    if (loop_len != _cached_loop_len) {
-        _cached_loop_len = loop_len;
-        _cached_bins_per_frame = static_cast<float>(kHealthBins) / static_cast<float>(loop_len);
+    if (loop_len < 8 || amount <= 0.0001f || map_span == 0 || map_offset >= kHealthBins) return;
+    const size_t eff_span = std::min(map_span, kHealthBins - map_offset);
+    float bins_per_frame = 0.0f;
+    if (eff_span == kHealthBins) {
+        if (loop_len != _cached_loop_len) {
+            _cached_loop_len = loop_len;
+            _cached_bins_per_frame = static_cast<float>(kHealthBins) / static_cast<float>(loop_len);
+        }
+        bins_per_frame = _cached_bins_per_frame;
     }
+    else {
+        bins_per_frame = static_cast<float>(eff_span) / static_cast<float>(loop_len);
+    }
+
     const int32_t size = static_cast<int32_t>(loop_len);
     int32_t i0 = idx;
     if (i0 >= size) { i0 -= size; if (i0 >= size) i0 %= size; }
     else if (i0 < 0) { i0 += size; if (i0 < 0) { i0 %= size; if (i0 < 0) i0 += size; } }
 
-    const size_t bin = static_cast<size_t>(static_cast<float>(i0) * _cached_bins_per_frame);
+    const size_t local_bin = std::min<size_t>(eff_span - 1, static_cast<size_t>(static_cast<float>(i0) * bins_per_frame));
+    const size_t bin = map_offset + local_bin;
     if (bin < kHealthBins) {
         const float c = fast_clamp(amount * 0.04f, 0.0f, 1.0f);
         _health[bin] += c * (1.0f - _health[bin]);
@@ -246,9 +260,11 @@ void Disintegrate::erode_frame(StereoFrame* buf,
                                const int32_t idx,
                                const float weight,
                                const float rate_scale,
-                               const bool drive_only)
+                               const bool drive_only,
+                               const size_t map_offset,
+                               const size_t map_span)
 {
-    if (buf == nullptr || loop_len < 8 || _rate <= 0.0f) return;
+    if (buf == nullptr || loop_len < 8 || _rate <= 0.0f || map_span == 0 || map_offset >= kHealthBins) return;
 
     const float eff = fast_clamp(weight * _gate, 0.0f, 1.0f);
     if (eff <= 0.0001f) {
@@ -256,9 +272,17 @@ void Disintegrate::erode_frame(StereoFrame* buf,
         return;
     }
 
-    if (loop_len != _cached_loop_len) {
-        _cached_loop_len = loop_len;
-        _cached_bins_per_frame = static_cast<float>(kHealthBins) / static_cast<float>(loop_len);
+    const size_t eff_span = std::min(map_span, kHealthBins - map_offset);
+    float bins_per_frame = 0.0f;
+    if (eff_span == kHealthBins) {
+        if (loop_len != _cached_loop_len) {
+            _cached_loop_len = loop_len;
+            _cached_bins_per_frame = static_cast<float>(kHealthBins) / static_cast<float>(loop_len);
+        }
+        bins_per_frame = _cached_bins_per_frame;
+    }
+    else {
+        bins_per_frame = static_cast<float>(eff_span) / static_cast<float>(loop_len);
     }
 
     const float eff_rate = fast_clamp(_rate * rate_scale, 0.0f, 1.5f);
@@ -266,6 +290,9 @@ void Disintegrate::erode_frame(StereoFrame* buf,
     int32_t i0 = idx;
     if (i0 >= size) { i0 -= size; if (i0 >= size) i0 %= size; }
     else if (i0 < 0) { i0 += size; if (i0 < 0) { i0 %= size; if (i0 < 0) i0 += size; } }
+
+    const size_t local_bin = std::min<size_t>(eff_span - 1, static_cast<size_t>(static_cast<float>(i0) * bins_per_frame));
+    const size_t bin = map_offset + local_bin;
 
     float xl = buf[i0].l;
     float xr = buf[i0].r;
@@ -284,7 +311,7 @@ void Disintegrate::erode_frame(StereoFrame* buf,
 
         buf[i0].l = (std::fabs(xl) < kSilenceFloor) ? 0.0f : soft_clip_guard(xl);
         buf[i0].r = (std::fabs(xr) < kSilenceFloor) ? 0.0f : soft_clip_guard(xr);
-        const size_t sbin = static_cast<size_t>(static_cast<float>(i0) * _cached_bins_per_frame) >> 3;
+        const size_t sbin = bin >> 3;
         if (sbin < kSparkBins) {
             const float sp = eff * 0.45f;
             if (sp > _flake_spark[sbin]) _flake_spark[sbin] = sp;
@@ -294,7 +321,8 @@ void Disintegrate::erode_frame(StereoFrame* buf,
     }
 
     // 1. Spatially persistent, C1-periodic oxide flaking field
-    const float pos = static_cast<float>(i0) * _spatial_freq + _drift_phase;
+    const float line_phase_salt = static_cast<float>(map_offset) * 0.213f;
+    const float pos = static_cast<float>(i0) * _spatial_freq + _drift_phase + line_phase_salt;
     float flake_l = eval_oxide_flake(pos, _detail_phase, _tape_seed_l);
     float flake_r = eval_oxide_flake(pos, _detail_phase + 5.17f, _tape_seed_r);
 
@@ -302,7 +330,7 @@ void Disintegrate::erode_frame(StereoFrame* buf,
     const int32_t seam_start = size - seam_len;
     if (seam_len > 16 && i0 >= seam_start) {
         const float seam_t = smoothstep01(static_cast<float>(i0 - seam_start) / static_cast<float>(seam_len));
-        const float wrapped_pos = static_cast<float>(i0 - size) * _spatial_freq + _drift_phase;
+        const float wrapped_pos = static_cast<float>(i0 - size) * _spatial_freq + _drift_phase + line_phase_salt;
         const float wrap_l = eval_oxide_flake(wrapped_pos, _detail_phase, _tape_seed_l);
         const float wrap_r = eval_oxide_flake(wrapped_pos, _detail_phase + 5.17f, _tape_seed_r);
         flake_l += seam_t * (wrap_l - flake_l);
@@ -312,14 +340,15 @@ void Disintegrate::erode_frame(StereoFrame* buf,
     flake_r = flake_r + _stereo_link * (flake_l - flake_r);
     const float flake_avg = 0.5f * (flake_l + flake_r);
 
-    _drift_phase += _drift_inc * eff;
+    const float span_scale = static_cast<float>(eff_span) * (1.0f / static_cast<float>(kHealthBins));
+    _drift_phase += _drift_inc * eff * span_scale;
     if (_drift_phase >= 4096.0f) _drift_phase -= 4096.0f;
-    _detail_phase += _drift_inc * 1.618f * eff;
+    _detail_phase += _drift_inc * 1.618f * eff * span_scale;
     if (_detail_phase >= 4096.0f) _detail_phase -= 4096.0f;
 
-    _activity += 0.002f * (flake_avg - _activity);
+    _activity += (0.002f * span_scale) * (flake_avg - _activity);
     // ~18 ms smooth active-flaking gate for Palimpsest Flake-Gate VCA
-    _active_flake += 0.0012f * (flake_avg * eff - _active_flake);
+    _active_flake += (0.0012f * span_scale) * (flake_avg * eff - _active_flake);
 
     // 2. Progressive High-Frequency Dulling (zero-phase convex stride-1 + stride-3 waveform diffusion)
     const int32_t im1 = (i0 == 0) ? (size - 1) : (i0 - 1);
@@ -353,11 +382,10 @@ void Disintegrate::erode_frame(StereoFrame* buf,
     xr *= (1.0f - loss_r);
 
     // Update cumulative 256-bin oxide health map & 32-bin live flaking spark map
-    const size_t bin = static_cast<size_t>(static_cast<float>(i0) * _cached_bins_per_frame);
     if (bin < kHealthBins) {
         const float loss_avg = 0.5f * (loss_l + loss_r);
         // Each full pass over the bin scales _health[bin] by ~(1 - loss_avg)
-        const float step_decay = loss_avg * (_cached_bins_per_frame < 1.0f ? _cached_bins_per_frame : 1.0f);
+        const float step_decay = loss_avg * (bins_per_frame < 1.0f ? bins_per_frame : 1.0f);
         _health[bin] = std::fmax(0.0f, _health[bin] * (1.0f - step_decay));
 
         const size_t sbin = bin >> 3;

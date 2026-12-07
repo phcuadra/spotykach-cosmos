@@ -9,6 +9,7 @@
 #include "cosmos/config.h"
 #include "cosmos/stereo_frame.h"
 #include "cosmos/giant_hall.h"
+#include "cosmos/smear_engine.h"
 #include "card.h"
 
 namespace spotykach {
@@ -25,6 +26,7 @@ public:
     size_t line_capacity() const { return kMaxLineFrames; }
 
     float* hall_buffer(const size_t deck_idx) const;
+    StereoFrame* smear_buffer(const size_t deck_idx) const;
     uint8_t* card_buffer() const;
     size_t* scratch_cues() const;
 
