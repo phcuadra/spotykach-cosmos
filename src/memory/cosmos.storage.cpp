@@ -17,6 +17,7 @@ void CosmosDeckStorage::init(Card* card, CosmosDeck* deck)
 {
     _card = card;
     _deck = deck;
+    _mute_timer.Init();
 }
 
 void CosmosDeckStorage::activate()
@@ -66,34 +67,22 @@ void CosmosDeckStorage::_read_slots()
 void CosmosDeckStorage::load(const bool line2_only)
 {
     if (!can_load() || _card == nullptr || _deck == nullptr) return;
-
     _load_line2_only = line2_only;
-    auto& target_line = _deck->line(line2_only ? 1 : 0);
-
-    Card::AudioData ad{};
-    ad.body = reinterpret_cast<uint8_t*>(target_line.raw());
-    ad.body_size = target_line.capacity() * sizeof(StereoFrame);
-    ad.root_dir = const_cast<char*>(storage_root_dir());
-    ad.deck_dir = const_cast<char*>(_deck->ref() == DeckRef::A ? "A" : "B");
-    ad.tape_dir = const_cast<char*>(storage_tape_name(_tape_idx));
-
-    char name[12];
-    std::snprintf(name, sizeof(name), "%s.wav", storage_slot_name(_slot_idx));
-    ad.file_name = name;
-
-    _dummy_cue_count = 0;
-    ad.cue_points = CosmosSDRAM::pool().scratch_cues();
-    ad.cue_count = &_dummy_cue_count;
-
-    // Mute deck smoothly while streaming into SDRAM so partial reads are never heard
+    // Fade deck output (4 ms) & cross-deck coupling (3.5 ms) smoothly before locking SDRAM
+    _deck->set_load_muting(true);
     _deck->set_mute(true);
-    _card->init_read_audio(ad);
-    _state = State::loading;
+    _mute_timer.Restart();
+    _state = State::muting;
 }
 
 void CosmosDeckStorage::cancel()
 {
     if (_card != nullptr) _card->cancel();
+    if (_deck != nullptr) {
+        _deck->set_mute(false);
+        _deck->set_load_muting(false);
+        _deck->set_loading(false);
+    }
     deactivate();
 }
 
@@ -102,6 +91,9 @@ void CosmosDeckStorage::process()
     if (_card == nullptr || _deck == nullptr) return;
 
     if (_card->state() == Card::State::failed && _state == State::loading) {
+        _deck->set_mute(false);
+        _deck->set_load_muting(false);
+        _deck->set_loading(false);
         _state = State::error;
         return;
     }
@@ -109,6 +101,34 @@ void CosmosDeckStorage::process()
     switch (_state) {
         case State::idle:
         case State::selecting:
+            return;
+
+        case State::muting:
+            // Wait for BOTH SoftSwitch mute (4 ms) AND >= 5 ms dwell so cross-deck coupling
+            // (3.5 ms) always hits 0 before SDRAM locks, even if the deck was already muted.
+            if (!_deck->is_output_silent() || !_mute_timer.HasPassedMs(5)) return;
+            {
+                auto& target_line = _deck->line(_load_line2_only ? 1 : 0);
+                Card::AudioData ad{};
+                ad.body = reinterpret_cast<uint8_t*>(target_line.raw());
+                ad.body_size = target_line.capacity() * sizeof(StereoFrame);
+                ad.root_dir = const_cast<char*>(storage_root_dir());
+                ad.deck_dir = const_cast<char*>(_deck->ref() == DeckRef::A ? "A" : "B");
+                ad.tape_dir = const_cast<char*>(storage_tape_name(_tape_idx));
+
+                char name[12];
+                std::snprintf(name, sizeof(name), "%s.wav", storage_slot_name(_slot_idx));
+                ad.file_name = name;
+
+                _dummy_cue_count = 0;
+                ad.cue_points = CosmosSDRAM::pool().scratch_cues();
+                ad.cue_count = &_dummy_cue_count;
+
+                // Output & cross-deck coupling are smoothly silent; lock SDRAM exclusively while streaming WAV
+                _deck->set_loading(true);
+                _card->init_read_audio(ad);
+                _state = State::loading;
+            }
             return;
 
         case State::error:
@@ -125,6 +145,8 @@ void CosmosDeckStorage::process()
                 }
                 else {
                     _deck->set_mute(false);
+                    _deck->set_load_muting(false);
+                    _deck->set_loading(false);
                 }
                 deactivate();
             }
@@ -142,7 +164,8 @@ void CosmosStorage::init(CosmosDeck& deck_a, CosmosDeck& deck_b)
 
 void CosmosStorage::activate(const DeckRef ref)
 {
-    if (_opening_deck != DeckRef::None || _decks[0].is_loading() || _decks[1].is_loading()) return;
+    // Only one deck browser may use the shared SD Card at a time
+    if (_opening_deck != DeckRef::None || !_decks[0].is_idle() || !_decks[1].is_idle()) return;
     _opening_deck = ref;
     _counter = 0;
     _timer.Restart();
@@ -155,7 +178,12 @@ void CosmosStorage::deactivate(const DeckRef ref)
 
 void CosmosStorage::load(const DeckRef ref, const bool line2_only)
 {
-    if (!of(ref).is_selecting() || _card.state() != Card::State::idle) return;
+    if (!of(ref).is_selecting()
+        || _decks[0].is_loading()
+        || _decks[1].is_loading()
+        || _card.state() != Card::State::idle) {
+        return;
+    }
     of(ref).load(line2_only);
 }
 

@@ -1,11 +1,13 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include "nocopy.h"
 #include "config.h"
 #include "stereo_frame.h"
 #include "drifting_line.h"
+#include "reel_engine.h"
 #include "chaotic_drift.h"
 #include "blur_matrix.h"
 #include "sup_com.h"
@@ -18,6 +20,11 @@ namespace spotykach {
 
 class CosmosDeck {
 public:
+    enum class EngineMode : uint8_t {
+        Cosmos = 0,
+        Reel = 1
+    };
+
     enum class LengthScale : uint8_t {
         Short = 0,
         Medium = 1,
@@ -53,6 +60,22 @@ public:
 
     DeckRef ref() const { return _ref; }
 
+    // Per-deck performance mode switch: Cosmos (2-line asynchronous looper) vs. Reel (stereo tape reel looper)
+    void set_engine_mode(const EngineMode mode, const bool immediate = false);
+    EngineMode engine_mode() const { return _req_engine_mode.load(std::memory_order_relaxed); }
+    bool is_reel_mode() const { return _req_engine_mode.load(std::memory_order_relaxed) == EngineMode::Reel; }
+    bool is_audio_reel_mode() const { return _engine_mode == EngineMode::Reel; }
+    bool is_mode_xfading() const { return _mode_mix > 0.0f && _mode_mix < 1.0f; }
+    bool needs_cosmos_audio() const { return _engine_mode == EngineMode::Cosmos || _mode_mix < 1.0f; }
+    bool needs_reel_audio() const { return _engine_mode == EngineMode::Reel || _mode_mix > 0.0f; }
+
+    // Exclusive SDRAM lock during SD card WAV load/finalize (pauses audio ISR line access cleanly)
+    void set_load_muting(const bool muting) { _load_muting.store(muting, std::memory_order_release); }
+    bool is_load_muting() const { return _load_muting.load(std::memory_order_acquire); }
+    void set_loading(const bool loading) { _loading.store(loading, std::memory_order_release); }
+    bool is_loading() const { return _loading.load(std::memory_order_acquire); }
+    bool is_output_silent() const { return _mute_switch.is_idle(); }
+
     // Parameter setters (all normalized 0..1)
     void set_length_scale(const LengthScale scale);
     LengthScale length_scale() const { return _scale; }
@@ -67,6 +90,7 @@ public:
     void set_feedback_norm(const float norm);
     void set_feedback_mod(const float bipolar);
     void set_dry_wet_norm(const float norm);
+    float dry_wet_norm() const { return _dry_wet_norm; }
 
     void set_pitch_norm(const float norm);
     void set_voct_mult(const float mult);
@@ -77,18 +101,32 @@ public:
     void set_drift_rate_norm(const float norm);
     void set_drift_depth_norm(const float norm);
 
+    // Reel Mode parameters & transport (shared Line 1 stereo SDRAM buffer)
+    void set_reel_pos_norm(const float norm) { _reel.set_pos_norm(norm); }
+    void set_reel_pos_mod(const float bipolar) { _reel.set_pos_mod(bipolar); }
+    void set_reel_size_norm(const float norm) { _reel.set_size_norm(norm); }
+    void set_reel_size_mod(const float bipolar) { _reel.set_size_mod(bipolar); }
+    void set_reel_env_norm(const float norm) { _reel.set_env_norm(norm); }
+    void set_reel_playing(const bool on, const bool immediate = false) { _reel.set_playing(on, immediate); }
+    void toggle_reel_play() { _reel.toggle_playing(); }
+    void set_reel_recording(const bool on, const bool immediate = false) { _reel.set_recording(on, immediate); }
+    void toggle_reel_record() { _reel.toggle_recording(); }
+    void retrigger_reel() { _reel.retrigger(); }
+    const ReelEngine& reel() const { return _reel; }
+    ReelEngine& reel() { return _reel; }
+
     // Transport & performance gestures
     void toggle_record();
     void set_record(const bool on);
-    bool is_recording() const { return _rec_on; }
+    bool is_recording() const { return is_reel_mode() ? _reel.is_recording() : _req_rec_on.load(std::memory_order_relaxed); }
 
     void toggle_mute();
     void set_mute(const bool muted);
-    bool is_muted() const { return _muted; }
+    bool is_muted() const { return _req_muted.load(std::memory_order_relaxed); }
 
     void set_reverse(const bool rev);
     void toggle_reverse() { set_reverse(!is_reverse()); }
-    bool is_reverse() const { return _reverse; }
+    bool is_reverse() const { return _req_reverse.load(std::memory_order_relaxed); }
 
     void set_erase_held(const bool held);
     void set_clear_all_held(const bool held);
@@ -120,19 +158,24 @@ public:
     void set_flux_param1(const float norm); // Hall decay / Filter cutoff
     void set_flux_param2(const float norm); // Hall damping / Filter Q
     void set_flux_mix(const float norm);
-    float flux_param1() const { return _flux_mode == FluxMode::GiantHall ? _hall.decay() : _filter.cutoff(); }
-    float flux_param2() const { return _flux_mode == FluxMode::GiantHall ? _hall.damping() : _filter.q(); }
-    float flux_mix() const { return _flux_mode == FluxMode::GiantHall ? _hall.mix() : _filter.mix(); }
+    float flux_param1() const { return _flux_mode == FluxMode::GiantHall ? _hall.decay() : _req_filt_cutoff; }
+    float flux_param2() const { return _flux_mode == FluxMode::GiantHall ? _hall.damping() : _req_filt_q; }
+    float flux_mix() const { return _flux_mode == FluxMode::GiantHall ? _hall.mix() : _req_filt_mix; }
 
     // WAV seeding (SD card load)
     void finalize_loaded_wav(const size_t loaded_frames, const bool line2_only);
 
-    // Split per-sample stages (orchestrated by CosmosCore so 4x4 coupled Blur works seamlessly)
+    // Split per-sample stages (orchestrated by CosmosCore so 4x4 coupled Blur & Hybrid Reel/Cosmos work seamlessly)
+    void apply_pending_controls();
+    void begin_sample(const StereoFrame& dry_in, const bool frozen = false);
     void read_lines(StereoFrame& fb0, StereoFrame& fb1, StereoFrame& out0, StereoFrame& out1);
     void read_lines(StereoFrame& out0, StereoFrame& out1);
     void route_internal_blur(const StereoFrame& r0, const StereoFrame& r1, StereoFrame& fb0, StereoFrame& fb1);
     void route_internal_blur_cs(const BlurMatrix::Coeff& k, const StereoFrame& r0, const StereoFrame& r1, StereoFrame& fb0, StereoFrame& fb1);
     void write_lines(const StereoFrame& fb_in0, const StereoFrame& fb_in1, const StereoFrame& dry_in, const bool frozen);
+    StereoFrame process_reel(const StereoFrame& dry_in, const bool frozen);
+    StereoFrame render_cosmos_wet(const StereoFrame& r0, const StereoFrame& r1);
+    StereoFrame render_deck_output(const StereoFrame& cos_wet, const StereoFrame& reel_wet, const StereoFrame& dry_in);
     StereoFrame render_output(const StereoFrame& r0, const StereoFrame& r1, const StereoFrame& dry_in);
 
     // Telemetry for Palimpsest cross-deck VCA & LED rings
@@ -150,10 +193,14 @@ private:
     void _update_lengths(const bool hard = false);
     void _update_speeds();
 
+    static constexpr int32_t kModeXfadeSamples = 1920; // 40 ms click-free Cosmos <-> Reel crossfade @ 48 kHz
+    static constexpr float   kModeXfadeStep    = 1.0f / static_cast<float>(kModeXfadeSamples);
+
     DeckRef _ref;
     float   _sample_rate;
 
     std::array<DriftingLine, kLinesPerDeck> _lines;
+    ReelEngine _reel;
     std::array<ChaoticDrift, kLinesPerDeck> _drift;
     SupCom     _supcom;
     GiantHall  _hall;
@@ -168,9 +215,40 @@ private:
     OnePoleSmoother _erase_smooth;
     OnePoleSmoother _phantom_out_smooth;
 
+    EngineMode  _engine_mode;
     LengthScale _scale;
     GritMode    _grit_mode;
     FluxMode    _flux_mode;
+
+    // Audio-thread staged command atomics (eliminates main-loop vs. 1 kHz ISR torn-state races)
+    std::atomic<EngineMode> _req_engine_mode;
+    std::atomic<bool>       _req_engine_imm;
+    std::atomic<bool>       _engine_mode_dirty;
+    std::atomic<bool>       _len_dirty;
+    std::atomic<bool>       _speed_dirty;
+    std::atomic<bool>       _req_reverse;
+    std::atomic<bool>       _rev_dirty;
+    std::atomic<bool>       _req_rec_on;
+    std::atomic<bool>       _rec_dirty;
+    std::atomic<bool>       _req_muted;
+    std::atomic<bool>       _mute_dirty;
+    std::atomic<bool>       _filt_dirty;
+    std::atomic<bool>       _load_muting;
+    std::atomic<bool>       _loading;
+
+    float   _req_filt_cutoff; // Staged Filter cutoff [0..1] applied atomically on audio thread
+    float   _req_filt_q;      // Staged Filter resonance [0..0.9] applied atomically on audio thread
+    float   _req_filt_mix;    // Staged Filter mix [0..1] applied atomically on audio thread
+    bool    _filter_active;   // Tracks active Filter processing so biquad state clears on idle
+
+    float   _mode_mix;       // Continuous [0 = Cosmos .. 1 = Reel] 40 ms crossfade state
+    float   _phantom_fb_mix; // Continuous [0 = Givens .. 1 = PhantomBleed] 4 ms feedback crossfade
+    float   _flux_mode_mix;  // Continuous [0 = GiantHall .. 1 = Filter] 4 ms Flux mode crossfade
+
+    // Per-sample shared control state computed once in begin_sample()
+    float   _cur_rec_gate;
+    float   _cur_fb;
+    float   _cur_erase;
 
     size_t _base_len[kLinesPerDeck];
     bool   _has_wav_seed;

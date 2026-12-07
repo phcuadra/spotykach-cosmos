@@ -115,6 +115,16 @@ void Disintegrate::reset_tape()
     _flake_spark.fill(0.0f);
 }
 
+void Disintegrate::decay_idle()
+{
+    // 0.998 per sample @ 48 kHz -> tau ~= 10.4 ms smooth release for Palimpsest Flake-Gate VCA
+    static constexpr float kIdleTelemetryDecay = 0.998f;
+    _active_flake *= kIdleTelemetryDecay;
+    if (_active_flake < kSilenceFloor) _active_flake = 0.0f;
+    _activity *= kIdleTelemetryDecay;
+    if (_activity < kSilenceFloor) _activity = 0.0f;
+}
+
 void Disintegrate::decay_flake_sparks(const float factor)
 {
     for (float& s : _flake_spark) {
@@ -279,8 +289,7 @@ void Disintegrate::erode_frame(StereoFrame* buf,
             const float sp = eff * 0.45f;
             if (sp > _flake_spark[sbin]) _flake_spark[sbin] = sp;
         }
-        _active_flake *= 0.998f;
-        _activity *= 0.998f;
+        // Flake telemetry is decayed centrally once per sample by CosmosDeck::begin_sample()
         return;
     }
 

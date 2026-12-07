@@ -25,6 +25,7 @@ public:
     enum class State : uint8_t {
         idle,
         selecting,
+        muting,   // Waiting ~4 ms for deck SoftSwitch mute to reach silence before SDRAM lock
         loading,
         error
     };
@@ -36,7 +37,7 @@ public:
 
     bool is_idle() const { return _state == State::idle; }
     bool is_selecting() const { return _state == State::selecting; }
-    bool is_loading() const { return _state == State::loading; }
+    bool is_loading() const { return _state == State::muting || _state == State::loading; }
     State state() const { return _state; }
     float progress() const { return _state == State::loading ? _card->progress() : 0.0f; }
 
@@ -64,6 +65,7 @@ private:
 
     Card*       _card;
     CosmosDeck* _deck;
+    daisy::StopwatchTimer _mute_timer;
     State       _state;
     uint8_t     _tape_idx;
     uint8_t     _slot_idx;

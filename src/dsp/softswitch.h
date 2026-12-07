@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
 #include "hann.h"
 #include "nocopy.h"
 
@@ -14,8 +16,11 @@ namespace spotykach {
 class SoftSwitch {
 public:
   SoftSwitch(): 
+  _iterator { 0 },
+  _kof { 1.f / 192.f },
   _out { 0.f },
-  _stage { Stage::idle } 
+  _stage { Stage::idle },
+  _on { false }
   {}
   
   ~SoftSwitch() {}
@@ -25,56 +30,73 @@ public:
   }
 
   void set_on(const bool on, const bool immediate = false) {
-    _on = on;
+    _on.store(on, std::memory_order_relaxed);
     if (immediate) {
-      if (_on) _stage = Stage::hold;
-      else _stage = Stage::idle;
+      if (on) {
+        _iterator = 191;
+        _out = 1.f;
+        _stage.store(Stage::hold, std::memory_order_release);
+      }
+      else {
+        _iterator = 0;
+        _out = 0.f;
+        _stage.store(Stage::idle, std::memory_order_release);
+      }
     }
   }
 
   bool is_on() const {
-    return _on;
+    return _on.load(std::memory_order_relaxed);
   }
 
   bool is_idle() const 
   {
-    return _stage == Stage::idle;
+    return _stage.load(std::memory_order_acquire) == Stage::idle;
   }
 
   float process(const bool inverse = false) 
   {
-    switch (_stage) {
+    const bool on = _on.load(std::memory_order_relaxed);
+    Stage st = _stage.load(std::memory_order_relaxed);
+    switch (st) {
       case Stage::idle:
         _out = 0;
         _iterator = 0;
-        if (_on) _stage = Stage::rise;
+        if (on) st = Stage::rise;
         break;
 
-        case Stage::rise:
-          if (!_on) _stage = Stage::fall;
-          else _out = bleeptools::Hann::win().point(_iterator * _kof);
-          if (++_iterator >= 191) _stage = Stage::hold;
-          break;
-
-        case Stage::hold:
-          _out = 1.f;
-          _iterator = 191;
-          if (!_on) _stage = Stage::fall;
-          break;
-
-        case Stage::fall:
-          if (_on) _stage = Stage::rise;
-          else _out = bleeptools::Hann::win().point(_iterator * _kof);
-          if (--_iterator <= 0) _stage = Stage::idle;
+      case Stage::rise:
+        if (!on) {
+          st = Stage::fall;
           break;
         }
-        return std::clamp(inverse ? 1.f - _out : _out, 0.f, 1.f);
+        _out = bleeptools::Hann::win().point(_iterator * _kof);
+        if (++_iterator >= 191) st = Stage::hold;
+        break;
+
+      case Stage::hold:
+        _out = 1.f;
+        _iterator = 191;
+        if (!on) st = Stage::fall;
+        break;
+
+      case Stage::fall:
+        if (on) {
+          st = Stage::rise;
+          break;
+        }
+        _out = bleeptools::Hann::win().point(_iterator * _kof);
+        if (--_iterator <= 0) st = Stage::idle;
+        break;
+    }
+    _stage.store(st, std::memory_order_release);
+    return std::clamp(inverse ? 1.f - _out : _out, 0.f, 1.f);
   }
 
 private:
   NOCOPY(SoftSwitch)
 
-  enum class Stage {
+  enum class Stage : uint8_t {
     idle,
     rise,
     hold,
@@ -84,8 +106,8 @@ private:
     int32_t _iterator;
     float _kof;
     float _out;
-    Stage _stage;
-    bool _on;
+    std::atomic<Stage> _stage;
+    std::atomic<bool> _on;
 };
 
 };

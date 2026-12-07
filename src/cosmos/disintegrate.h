@@ -42,6 +42,8 @@ public:
     void set_gate(const float gate) { _gate = gate; }
     float gate() const { return _gate; }
     bool is_active() const { return _gate > 0.0001f && _intensity >= 0.005f; }
+    // Smoothly decays _active_flake & _activity toward 0 (~10 ms @ 48 kHz) when not actively eroding
+    void decay_idle();
 
     // Palimpsest VCA signals
     float active_flake() const { return _active_flake; } // [0..1] smooth instantaneous shedding rate

@@ -15,16 +15,38 @@ static constexpr float kMaxQ          { 10.f };
 static constexpr float kMaxResonance  { .9f };
 
 Filter::Filter():
-_cutoff_norm    { .5f },
-_q_norm         { 0.f }
+_cutoff_norm       { .5f },
+_q_norm            { 0.f },
+_is_lpf            { false },
+_xfade_rem         { 0 },
+_xfade_capture_res { false },
+_res0              { 0.f },
+_res1              { 0.f },
+_last_wet0         { 0.f },
+_last_wet1         { 0.f }
 {}
 
 void Filter::init(const float sample_rate)
 {
     _lpf.Init(sample_rate);
     _hpf.Init(sample_rate);
+    _lpf.SetParams(kLpfMaxHz, kFlatQ);
+    _hpf.SetParams(kHpfMinHz, kFlatQ);
     _mix.SetStage(1.f);
+    _is_lpf = (_cutoff_norm < .5f);
+    _xfade_rem = 0;
+    _xfade_capture_res = false;
+    _res0 = _res1 = _last_wet0 = _last_wet1 = 0.f;
     _apply();
+}
+
+void Filter::reset()
+{
+    _lpf.Reset();
+    _hpf.Reset();
+    _xfade_rem = 0;
+    _xfade_capture_res = false;
+    _res0 = _res1 = _last_wet0 = _last_wet1 = 0.f;
 }
 
 void Filter::set_cutoff(const float norm)
@@ -39,17 +61,38 @@ void Filter::set_q(const float norm)
     _apply();
 }
 
+void Filter::set_params(const float cutoff_norm, const float q_norm, const float mix_norm)
+{
+    _cutoff_norm = fclamp(cutoff_norm, 0.f, 1.f);
+    _q_norm = fclamp(q_norm, 0.f, kMaxResonance);
+    _mix.SetStage(mix_norm);
+    _apply();
+}
+
 void Filter::_apply()
 {
-    auto q = fmap(_q_norm, kFlatQ, kMaxQ, Mapping::EXP);
-    _lpf.SetQ(q);
-    _hpf.SetQ(q);
+    const bool lpf = (_cutoff_norm < .5f);
+    if (lpf != _is_lpf) {
+        // Clear frozen resonant state of newly entered branch and crossfade 4 ms from the
+        // continuous outgoing branch so HPF -> LPF (~20 kHz TDF-II startup) is completely click-free.
+        const bool overlapping = (_xfade_rem > 0);
+        if (lpf) _lpf.Reset();
+        else     _hpf.Reset();
+        _is_lpf = lpf;
+        _xfade_rem = kBranchXfadeSamples;
+        _xfade_capture_res = overlapping;
+        if (!overlapping) {
+            _res0 = 0.f;
+            _res1 = 0.f;
+        }
+    }
 
-    if (_cutoff_norm < .5f) {
-        _lpf.SetCutoff(fmap(_cutoff_norm * 2.f, kLpfMinHz, kLpfMaxHz, Mapping::LOG));
+    const float q = fmap(_q_norm, kFlatQ, kMaxQ, Mapping::EXP);
+    if (lpf) {
+        _lpf.SetParams(fmap(_cutoff_norm * 2.f, kLpfMinHz, kLpfMaxHz, Mapping::LOG), q);
     }
     else {
-        _hpf.SetCutoff(fmap((_cutoff_norm - .5f) * 2.f, kHpfMinHz, kHpfMaxHz, Mapping::LOG));
+        _hpf.SetParams(fmap((_cutoff_norm - .5f) * 2.f, kHpfMinHz, kHpfMaxHz, Mapping::LOG), q);
     }
 }
 
@@ -63,12 +106,37 @@ void Filter::process(float& inout0, float& inout1)
     float wet0 = inout0;
     float wet1 = inout1;
 
-    if (_cutoff_norm < .5f) {
+    if (_is_lpf) {
         _lpf.ProcessStereo(wet0, wet1);
     }
     else {
         _hpf.ProcessStereo(wet0, wet1);
     }
+
+    if (_xfade_rem > 0) {
+        float old0 = inout0;
+        float old1 = inout1;
+        if (_is_lpf) {
+            _hpf.ProcessStereo(old0, old1);
+        }
+        else {
+            _lpf.ProcessStereo(old0, old1);
+        }
+        if (_xfade_capture_res) {
+            _res0 = fclamp(_last_wet0 - old0, -32.f, 32.f);
+            _res1 = fclamp(_last_wet1 - old1, -32.f, 32.f);
+            _xfade_capture_res = false;
+        }
+        const float t = 1.f - static_cast<float>(_xfade_rem) * (1.f / static_cast<float>(kBranchXfadeSamples));
+        const float w_new = t * t * (3.f - 2.f * t);
+        const float w_old = 1.f - w_new;
+        wet0 = wet0 * w_new + (old0 + _res0) * w_old;
+        wet1 = wet1 * w_new + (old1 + _res1) * w_old;
+        --_xfade_rem;
+    }
+
+    _last_wet0 = wet0;
+    _last_wet1 = wet1;
 
     _mix.Process(inout0, inout1, wet0, wet1, inout0, inout1);
     inout0 = SoftLimit(inout0);

@@ -74,6 +74,14 @@ private:
     float _xfade_norm;
     float _xfade_mod;
     float _palimpsest_vca;
+    float _hybrid_bleed_ab; // Smoothed [0..0.45] Reel A -> Cosmos B feedback bleed
+    float _hybrid_bleed_ba; // Smoothed [0..0.45] Reel B -> Cosmos A feedback bleed
+    float _couple_env;      // Smooth 3.5 ms [0..1] cross-deck coupling fade for SD loads & live routing switches
+    float _palimpsest_mix;  // Smooth 3.5 ms [0 = Crossfade .. 1 = Palimpsest] master output blend
+    bool  _active_coupled;  // Latched CouplingMode::Coupled4Line flag (committed at _couple_env == 0)
+    bool  _active_a_reel;   // Latched Deck A Reel mode for cross-deck routing
+    bool  _active_b_reel;   // Latched Deck B Reel mode for cross-deck routing
+    bool  _b_donor_mode;    // Latched Deck B Phantom Donor flag (committed at _couple_env == 0)
     bool  _frozen;
 };
 

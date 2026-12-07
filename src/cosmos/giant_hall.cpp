@@ -160,10 +160,18 @@ void GiantHall::process(StereoFrame& inout, const float gate)
             const float delay = tl.base_len_f + (ch == 0 ? mod : (14.0f - mod));
             float rpos = static_cast<float>(tl.wr) - delay;
             if (rpos < 0.0f) rpos += tl.buf_len_f;
+            if (rpos >= tl.buf_len_f) rpos -= tl.buf_len_f;
             size_t i0 = static_cast<size_t>(rpos);
-            if (i0 >= tl.buf_len) i0 = 0;
+            float frac = 0.0f;
+            if (i0 >= tl.buf_len) {
+                i0 = 0;
+            }
+            else {
+                frac = rpos - static_cast<float>(i0);
+                if (frac < 0.0f) frac = 0.0f;
+                else if (frac > 1.0f) frac = 1.0f;
+            }
             const size_t i1 = (i0 + 1 >= tl.buf_len) ? 0 : (i0 + 1);
-            const float frac = rpos - static_cast<float>(i0);
             const float a = tl.buf[i0];
             const float y = a + frac * (tl.buf[i1] - a);
 

@@ -35,11 +35,13 @@ public:
     void set_speed(const float speed);
     float speed() const { return _speed; }
 
-    void set_reverse(const bool rev);
+    void set_reverse(const bool rev, const bool hard = false);
     bool is_reverse() const { return _reverse; }
+    void cancel_xfade();
 
     // Normalised playhead position [0, 1)
     float norm_pos() const;
+    void sync_pos_norm(const float norm);
 
     // Step 1 of audio sample: read stereo output at current readhead (+ optional ahead-of-head micro-tap shimmer)
     StereoFrame read(const float micro_tap_offset = 0.0f);
@@ -60,6 +62,7 @@ public:
     void finalize_loaded_wav(const size_t loaded_frames);
     void seed_coprime_copy_from(const DriftingLine& src);
     void recompute_bin_rms();
+    void update_bin_rms_frame(const int32_t idx);
 
     // Accessors for Disintegrate & LED visualization
     Disintegrate& disintegrator() { return _disintegrator; }
@@ -83,8 +86,9 @@ private:
                          const bool drive_only);
     void _start_xfade();
     void _update_len_cache();
+    void _reset_acc();
 
-    static constexpr int32_t kXfadeSamples = 1920; // 40 ms @ 48 kHz
+    static constexpr int32_t kXfadeSamples = 256; // ~5.3 ms @ 48 kHz (immutable snapshot eliminates write-behind collisions)
 
     StereoFrame* _buf;
     size_t       _capacity;
@@ -100,12 +104,14 @@ private:
     float        _speed;
     bool         _reverse;
 
-    // Outgoing crossfade tap (for click-free reverse & length switches)
-    int32_t      _old_pos_int;
-    float        _old_pos_frac;
-    size_t       _old_len;
-    bool         _old_reverse;
+    // Pre-snapshotted immutable outgoing crossfade buffers (immune to write-behind & length shrinks)
+    float        _last_micro_tap;
+    StereoFrame  _last_fb_out;
+    StereoFrame  _last_sh_out;
+    int32_t      _xfade_idx;
     int32_t      _xfade_rem;
+    StereoFrame  _xfade_fb[kXfadeSamples];
+    StereoFrame  _xfade_sh[kXfadeSamples];
 
     // Fractional accumulator for speeds < 1.0x (ensures once-per-frame write-behind)
     StereoFrame  _acc_fb;

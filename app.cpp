@@ -129,6 +129,7 @@ void AppImpl::Loop()
         if (_hw.GetBootButtonHeldTime() >= 3000) {
             System::ResetToBootloader(System::BootloaderMode::DAISY_INFINITE_TIMEOUT);
         }
+        _ui.process_midi();
         _ui.process();
         _storage.process();
     }
@@ -139,7 +140,6 @@ void AppImpl::ProcessAudio(AudioHandle::InputBuffer in,
                            size_t size)
 {
     _hw.ProcessAnalogControls();
-    _ui.process_midi();
     _ui.read_cv();
     _core.process(in, out, size);
 }

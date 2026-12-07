@@ -105,6 +105,10 @@ void CosmosUI::_init_values()
         _drift_rate[i].set(0.30f);
         _drift_depth[i].set(0.35f);
 
+        _reel_pos[i].set(0.0f);     // Start of tape
+        _reel_size[i].set(1.0f);    // Full tape window
+        _reel_env[i].set(0.0f);     // Seamless wrap (no boundary fade)
+
         _grit_rate[i].set(d.grit_rate());
         _grit_patch[i].set(d.grit_patch());
         _grit_wear[i].set(d.grit_wear());
@@ -152,6 +156,10 @@ void CosmosUI::process()
         if (_drift_rate[i].apply())  d.set_drift_rate_norm(_drift_rate[i].value());
         if (_drift_depth[i].apply()) d.set_drift_depth_norm(_drift_depth[i].value());
 
+        if (_reel_pos[i].apply())    d.set_reel_pos_norm(_reel_pos[i].value());
+        if (_reel_size[i].apply())   d.set_reel_size_norm(_reel_size[i].value());
+        if (_reel_env[i].apply())    d.set_reel_env_norm(_reel_env[i].value());
+
         if (_grit_rate[i].apply())   d.set_grit_rate(_grit_rate[i].value());
         if (_grit_patch[i].apply())  d.set_grit_patch(_grit_patch[i].value());
         if (_grit_wear[i].apply())   d.set_grit_wear(_grit_wear[i].value());
@@ -179,8 +187,18 @@ void CosmosUI::read_cv()
     da.set_feedback_mod(mix_a);
 
     const float sp_a = _calibrator.correct(Hardware::CV_SIZE_POS_A, _hw.GetControlVoltageValue(Hardware::CV_SIZE_POS_A));
-    da.set_size_mod(_cv_size_on[0] ? sp_a : 0.0f);
-    da.set_blur_mod(_cv_blur_on[0] ? sp_a : 0.0f);
+    if (da.is_reel_mode()) {
+        da.set_size_mod(0.0f);
+        da.set_blur_mod(0.0f);
+        da.set_reel_size_mod(_cv_size_on[0] ? sp_a : 0.0f);
+        da.set_reel_pos_mod(_cv_blur_on[0] ? sp_a : 0.0f);
+    }
+    else {
+        da.set_reel_size_mod(0.0f);
+        da.set_reel_pos_mod(0.0f);
+        da.set_size_mod(_cv_size_on[0] ? sp_a : 0.0f);
+        da.set_blur_mod(_cv_blur_on[0] ? sp_a : 0.0f);
+    }
 
     const float voct_a = _calibrator.correctVOctA(_hw.GetControlVoltageValue(Hardware::CV_V_OCT_A));
     da.set_voct_mult(_speed_map.bipolar_pitch2speed(voct_a));
@@ -189,8 +207,18 @@ void CosmosUI::read_cv()
     db.set_feedback_mod(mix_b);
 
     const float sp_b = _calibrator.correct(Hardware::CV_SIZE_POS_B, _hw.GetControlVoltageValue(Hardware::CV_SIZE_POS_B));
-    db.set_size_mod(_cv_size_on[1] ? sp_b : 0.0f);
-    db.set_blur_mod(_cv_blur_on[1] ? sp_b : 0.0f);
+    if (db.is_reel_mode()) {
+        db.set_size_mod(0.0f);
+        db.set_blur_mod(0.0f);
+        db.set_reel_size_mod(_cv_size_on[1] ? sp_b : 0.0f);
+        db.set_reel_pos_mod(_cv_blur_on[1] ? sp_b : 0.0f);
+    }
+    else {
+        db.set_reel_size_mod(0.0f);
+        db.set_reel_pos_mod(0.0f);
+        db.set_size_mod(_cv_size_on[1] ? sp_b : 0.0f);
+        db.set_blur_mod(_cv_blur_on[1] ? sp_b : 0.0f);
+    }
 
     const float voct_b = _calibrator.correctVOctB(_hw.GetControlVoltageValue(Hardware::CV_V_OCT_B));
     db.set_voct_mult(_speed_map.bipolar_pitch2speed(voct_b));
@@ -219,16 +247,17 @@ void CosmosUI::_handle_midi_event(const MidiEvent& e)
     const size_t d = (e.channel == 1) ? 1 : 0; // Ch 1 -> Deck A, Ch 2 -> Deck B
     const auto ref = static_cast<DeckRef>(d);
 
+    const bool is_reel = _core.deck(ref).is_reel_mode();
     switch (cc) {
         case CC::CrossFade:  _core.set_crossfade(val); break;
         case CC::Freeze:     _core.set_freeze(val > 0.5f); break;
         case CC::Feedback:   _feedback[d].set(val); break;
         case CC::DryWet:     _dry_wet[d].set(val); break;
-        case CC::Size:       _size[d].set(val); break;
-        case CC::Blur:       _blur[d].set(val); break;
+        case CC::Size:       (is_reel ? _reel_size[d] : _size[d]).set(val); break;
+        case CC::Blur:       (is_reel ? _reel_pos[d]  : _blur[d]).set(val); break;
         case CC::Pitch:      _pitch[d].set(val); break;
         case CC::Line2Ratio: _line2_ratio[d].set(val); break;
-        case CC::SupCom:     _supcom[d].set(val); break;
+        case CC::SupCom:     (is_reel ? _reel_env[d]  : _supcom[d]).set(val); break;
         case CC::DriftRate:  _drift_rate[d].set(val); break;
         case CC::DriftDepth: _drift_depth[d].set(val); break;
         case CC::GritOn:     _core.deck(ref).set_grit_on(val > 0.5f); break;
@@ -248,6 +277,8 @@ void CosmosUI::_process_ui_queue()
     const bool alt = _touched.test(Alt);
     const bool fx_a = _touched.test(GritA) || _touched.test(FluxA);
     const bool fx_b = _touched.test(GritB) || _touched.test(FluxB);
+    const bool reel_a = _core.deck(DeckRef::A).is_reel_mode();
+    const bool reel_b = _core.deck(DeckRef::B).is_reel_mode();
     int* ch_a = &_changing_id[0];
     int* ch_b = &_changing_id[1];
 
@@ -266,13 +297,15 @@ void CosmosUI::_process_ui_queue()
                 break;
 
             case Hardware::CTRL_SIZE_A:
-                _size[0].process(val, !fx_a, ch_a);
+                _size[0].process(val, !fx_a && !reel_a, ch_a);
+                _reel_size[0].process(val, !fx_a && reel_a, ch_a);
                 break;
 
             case Hardware::CTRL_POS_A:
                 _flux_p2[0].process(val, _touched.test(FluxA), ch_a);
                 _grit_patch[0].process(val, _touched.test(GritA), ch_a);
-                _blur[0].process(val, !fx_a, ch_a);
+                _blur[0].process(val, !fx_a && !reel_a, ch_a);
+                _reel_pos[0].process(val, !fx_a && reel_a, ch_a);
                 break;
 
             case Hardware::CTRL_PITCH_A:
@@ -283,11 +316,12 @@ void CosmosUI::_process_ui_queue()
                 _flux_p1[0].process(val, _touched.test(FluxA), ch_a);
                 _grit_rate[0].process(val, _touched.test(GritA), ch_a);
                 _pitch[0].process(val, !fx_a && !alt, ch_a);
-                _line2_ratio[0].process(val, !fx_a && alt, ch_a, 0.08f);
+                _line2_ratio[0].process(val, !fx_a && alt && !reel_a, ch_a, 0.08f);
                 break;
 
             case Hardware::CTRL_ENV_A:
-                _supcom[0].process(val, true, ch_a);
+                _supcom[0].process(val, !reel_a, ch_a);
+                _reel_env[0].process(val, reel_a, ch_a);
                 break;
 
             case Hardware::CTRL_MODFREQ_A:
@@ -307,13 +341,15 @@ void CosmosUI::_process_ui_queue()
                 break;
 
             case Hardware::CTRL_SIZE_B:
-                _size[1].process(val, !fx_b, ch_b);
+                _size[1].process(val, !fx_b && !reel_b, ch_b);
+                _reel_size[1].process(val, !fx_b && reel_b, ch_b);
                 break;
 
             case Hardware::CTRL_POS_B:
                 _flux_p2[1].process(val, _touched.test(FluxB), ch_b);
                 _grit_patch[1].process(val, _touched.test(GritB), ch_b);
-                _blur[1].process(val, !fx_b, ch_b);
+                _blur[1].process(val, !fx_b && !reel_b, ch_b);
+                _reel_pos[1].process(val, !fx_b && reel_b, ch_b);
                 break;
 
             case Hardware::CTRL_PITCH_B:
@@ -324,11 +360,12 @@ void CosmosUI::_process_ui_queue()
                 _flux_p1[1].process(val, _touched.test(FluxB), ch_b);
                 _grit_rate[1].process(val, _touched.test(GritB), ch_b);
                 _pitch[1].process(val, !fx_b && !alt, ch_b);
-                _line2_ratio[1].process(val, !fx_b && alt, ch_b, 0.08f);
+                _line2_ratio[1].process(val, !fx_b && alt && !reel_b, ch_b, 0.08f);
                 break;
 
             case Hardware::CTRL_ENV_B:
-                _supcom[1].process(val, true, ch_b);
+                _supcom[1].process(val, !reel_b, ch_b);
+                _reel_env[1].process(val, reel_b, ch_b);
                 break;
 
             case Hardware::CTRL_MODFREQ_B:
@@ -354,36 +391,69 @@ void CosmosUI::_process_switches()
     std::bitset<8> sr1 = ~_hw.GetShiftRegState(0);
     std::bitset<8> sr2 = ~_hw.GetShiftRegState(1);
 
-    // Center 3-way Route Switch: Independent (Left) / Coupled 4-Line (Center) / Palimpsest (Right)
+    // Center 3-way Route Switch (SR1 bits 2/3): Independent (Left) / Coupled 4-Line (Center) / Palimpsest (Right)
     if (sr1.test(2))      _core.set_coupling(CosmosCore::CouplingMode::Palimpsest);
     else if (sr1.test(3)) _core.set_coupling(CosmosCore::CouplingMode::Independent);
     else                  _core.set_coupling(CosmosCore::CouplingMode::Coupled4Line);
 
-    // Deck A 3-way Mode Switch: Short / Medium / Long
     auto& da = _core.deck(DeckRef::A);
+    auto& db = _core.deck(DeckRef::B);
+
+    // Debounce per-deck Mod 3-way switches (SR1 bit 1 = Mod A Up, SR2 bit 5 = Mod B Up) by 20 ms
+    // so mechanical contact bounce never double-triggers Cosmos <-> Reel transitions.
+    static constexpr uint32_t kModDebounceMs = 20;
+    static bool     mod_debounced[kDecksCount] = { false, false };
+    static bool     mod_raw_prev[kDecksCount]  = { false, false };
+    static uint32_t mod_change_ms[kDecksCount] = { 0, 0 };
+    const uint32_t now = System::GetNow();
+    const bool raw_reel[kDecksCount] = { sr1.test(1), sr2.test(5) };
+
+    if (_state == State::init_values) {
+        for (size_t d = 0; d < kDecksCount; ++d) {
+            mod_debounced[d] = raw_reel[d];
+            mod_raw_prev[d]  = raw_reel[d];
+            mod_change_ms[d] = now;
+        }
+        da.set_engine_mode(mod_debounced[0] ? CosmosDeck::EngineMode::Reel : CosmosDeck::EngineMode::Cosmos, true);
+        db.set_engine_mode(mod_debounced[1] ? CosmosDeck::EngineMode::Reel : CosmosDeck::EngineMode::Cosmos, true);
+    }
+    else {
+        for (size_t d = 0; d < kDecksCount; ++d) {
+            if (raw_reel[d] != mod_raw_prev[d]) {
+                mod_raw_prev[d] = raw_reel[d];
+                mod_change_ms[d] = now;
+            }
+            else if (raw_reel[d] != mod_debounced[d] && (now - mod_change_ms[d]) >= kModDebounceMs) {
+                mod_debounced[d] = raw_reel[d];
+                _core.deck(static_cast<DeckRef>(d)).set_engine_mode(
+                    mod_debounced[d] ? CosmosDeck::EngineMode::Reel : CosmosDeck::EngineMode::Cosmos, false);
+            }
+        }
+    }
+
+    // Deck A 3-way Mode Switch (SR1 bits 6/7): Short / Medium / Long
     if (sr1.test(6))      da.set_length_scale(CosmosDeck::LengthScale::Long);
     else if (sr1.test(7)) da.set_length_scale(CosmosDeck::LengthScale::Short);
     else                  da.set_length_scale(CosmosDeck::LengthScale::Medium);
 
-    // Size/Pos CV A routing switch
+    // Size/Pos CV A routing switch (SR1 bits 4/5: Up=Size, Center=Both, Down=Pos/Blur)
     _cv_blur_on[0] = sr1.test(5) || !sr1.test(4);
     _cv_size_on[0] = sr1.test(4) || !sr1.test(5);
 
-    // Deck B 3-way Mode Switch: Short / Medium / Long
-    auto& db = _core.deck(DeckRef::B);
+    // Deck B 3-way Mode Switch (SR2 bits 2/3): Short / Medium / Long
     if (sr2.test(2))      db.set_length_scale(CosmosDeck::LengthScale::Long);
     else if (sr2.test(3)) db.set_length_scale(CosmosDeck::LengthScale::Short);
     else                  db.set_length_scale(CosmosDeck::LengthScale::Medium);
 
-    // Size/Pos CV B routing switch
+    // Size/Pos CV B routing switch (SR2 bits 0/1: Up=Size, Center=Both, Down=Pos/Blur)
     _cv_blur_on[1] = sr2.test(1) || !sr2.test(0);
     _cv_size_on[1] = sr2.test(0) || !sr2.test(1);
 
-    // Center Tap Push Switch (debounced @ 250 Hz)
+    // Center Tap Push Switch (SR2 bit 6, debounced @ 250 Hz = 4 ms)
+    static constexpr uint32_t kTapPollMs = 4;
     static bool is_tap = false;
     static uint32_t last_ms = 0;
-    const uint32_t now = System::GetNow();
-    if (now - last_ms >= 4) {
+    if (now - last_ms >= kTapPollMs) {
         last_ms = now;
         is_tap = sr2.test(6);
     }
@@ -397,15 +467,15 @@ void CosmosUI::_process_switches()
         }
         else if (_touched.test(FluxA)) {
             da.switch_flux_mode();
-            _flux_p1[0].set(da.flux_param1());
-            _flux_p2[0].set(da.flux_param2());
-            _flux_mix[0].set(da.flux_mix());
+            _flux_p1[0].set(da.flux_param1(), false);
+            _flux_p2[0].set(da.flux_param2(), false);
+            _flux_mix[0].set(da.flux_mix(), false);
         }
         else if (_touched.test(FluxB)) {
             db.switch_flux_mode();
-            _flux_p1[1].set(db.flux_param1());
-            _flux_p2[1].set(db.flux_param2());
-            _flux_mix[1].set(db.flux_mix());
+            _flux_p1[1].set(db.flux_param1(), false);
+            _flux_p2[1].set(db.flux_param2(), false);
+            _flux_mix[1].set(db.flux_mix(), false);
         }
         else if (!_tap_hold.is_holding()) {
             _tap_hold.begin();
@@ -430,15 +500,27 @@ void CosmosUI::_on_play_touch(const DeckRef ref, const bool is_rev)
         return;
     }
 
+    // Ignore transport taps while deck is muting or streaming a WAV from SD card
+    if (s.is_loading()) return;
+
     if (s.is_selecting()) {
         // Play loads Line 1 + auto-seeds coprime Line 2; Rev or Alt+Play loads Line 2 independently!
-        const bool line2_only = is_rev || _touched.test(Alt);
+        const bool line2_only = !d.is_reel_mode() && (is_rev || _touched.test(Alt));
         _storage.load(ref, line2_only);
         return;
     }
 
     if (is_rev) {
         d.toggle_reverse();
+    }
+    else if (d.is_reel_mode()) {
+        // Reel Mode (Option 3A): Play = Play/Stop, Alt + Play = Arm/Stop Record & Overdub
+        if (_touched.test(Alt)) {
+            d.toggle_reel_record();
+        }
+        else {
+            d.toggle_reel_play();
+        }
     }
     else if (_touched.test(Alt)) {
         d.toggle_mute();
@@ -487,6 +569,7 @@ void CosmosUI::_on_pad_touch(Hardware::Pad pad)
             break;
 
         case P::SeqA:
+            if (_storage.of(DeckRef::A).is_loading()) break;
             if (_storage.of(DeckRef::A).is_selecting()) {
                 if (alt) _storage.of(DeckRef::A).previous_tape();
                 else _storage.of(DeckRef::A).next_tape();
@@ -494,18 +577,25 @@ void CosmosUI::_on_pad_touch(Hardware::Pad pad)
             else if (alt) {
                 da.set_clear_all_held(true);
             }
+            else if (da.is_reel_mode()) {
+                da.retrigger_reel();
+            }
             else {
                 da.set_erase_held(true);
             }
             break;
 
         case P::SeqB:
+            if (_storage.of(DeckRef::B).is_loading()) break;
             if (_storage.of(DeckRef::B).is_selecting()) {
                 if (alt) _storage.of(DeckRef::B).previous_tape();
                 else _storage.of(DeckRef::B).next_tape();
             }
             else if (alt) {
                 db.set_clear_all_held(true);
+            }
+            else if (db.is_reel_mode()) {
+                db.retrigger_reel();
             }
             else {
                 db.set_erase_held(true);
@@ -656,7 +746,6 @@ void CosmosUI::_draw_launching()
 
 void CosmosUI::_draw_fx(const DeckRef ref)
 {
-    const size_t i = static_cast<size_t>(ref);
     const auto& d = _core.deck(ref);
 
     // Grit LED (with subtle oxide-flaking shimmer when disintegrating)
@@ -669,7 +758,7 @@ void CosmosUI::_draw_fx(const DeckRef ref)
     _led[ref == DeckRef::A ? Hardware::LED_GRIT_A : Hardware::LED_GRIT_B].on(gcol, gbright);
 
     // Flux LED
-    const uint32_t fcol = flux_mode_color(d.flux_mode(), _flux_p1[i].in_value());
+    const uint32_t fcol = flux_mode_color(d.flux_mode(), d.flux_param1());
     const float fbright = d.is_flux_on() ? 1.0f : 0.45f;
     _led[ref == DeckRef::A ? Hardware::LED_FLUX_A : Hardware::LED_FLUX_B].on(fcol, fbright);
 }
@@ -694,12 +783,26 @@ void CosmosUI::_draw_transport(const DeckRef ref)
         if (s.can_load()) {
             const uint32_t tc = kTapeColor[s.selected_tape_idx()];
             _led[play_id].on(tc, 1.0f);
-            _led[rev_id].on(tc, 0.55f); // Rev loads Line 2 independently
+            if (!d.is_reel_mode()) {
+                _led[rev_id].on(tc, 0.55f); // Rev loads Line 2 independently in Cosmos Mode
+            }
         }
         return;
     }
 
-    if (d.is_recording()) {
+    if (d.is_reel_mode()) {
+        if (d.reel().is_recording()) {
+            _led[play_id].on(kRed, 0.95f);
+        }
+        else if (d.reel().is_playing()) {
+            _led[play_id].on(deck_color(ref), 0.85f);
+        }
+        else {
+            // Stopped reel: dim breathing deck color
+            _led[play_id].on(deck_color(ref), 0.18f * _breathe_bright);
+        }
+    }
+    else if (d.is_recording()) {
         _led[play_id].on(kRed, 0.95f);
     }
     else if (!d.is_muted()) {
@@ -751,7 +854,7 @@ void CosmosUI::_draw_ring(const DeckRef ref)
         // Otherwise fall through so holding Grit shows the tape shedding & flaking live!
     }
     if (_touched.test(ref == DeckRef::A ? FluxA : FluxB)) {
-        const uint32_t col = flux_mode_color(d.flux_mode(), _flux_p1[i].in_value());
+        const uint32_t col = flux_mode_color(d.flux_mode(), d.flux_param1());
         if (d.flux_mode() == CosmosDeck::FluxMode::Filter) {
             _show_filter(ref);
             _show_value(_flux_p1[i], ring, col, ValueDisplay::OnMoveDiffOnly);
@@ -766,9 +869,8 @@ void CosmosUI::_draw_ring(const DeckRef ref)
     }
 
     // 3-layer RGB composited ring:
-    //   1. Magnetic tape energy ribbon + dark oxide craters + glowing crater rims
-    //   2. Always-on shimmering oxide flaking (subtle defect glint when idle; vivid sparks when Grit sheds)
-    //   3. Two high-contrast playhead comets with directional tails chasing over the shedding tape
+    //   Cosmos Mode: dual chasing comets over full-ring tape energy ribbon + oxide craters/sparks
+    //   Reel Mode  : highlighted loop window arc [Pos, Pos+Size) + dim full-tape outline + single white comet
     static uint32_t anim_tick[kDecksCount] = { 0, 0 };
     const uint32_t tick = ++anim_tick[i];
 
@@ -802,6 +904,7 @@ void CosmosUI::_draw_ring(const DeckRef ref)
 
     const uint32_t base_col = deck_color(ref);
     const uint32_t flake_col = grit_mode_color(d.grit_mode());
+    const bool is_reel = d.is_reel_mode();
     const bool is_phantom = (d.grit_mode() == CosmosDeck::GritMode::PhantomBleed);
     const uint32_t head2_col = is_phantom
                                    ? kPhantomViolet
@@ -816,58 +919,95 @@ void CosmosUI::_draw_ring(const DeckRef ref)
 
     const float pal_boost = (_core.coupling() == CosmosCore::CouplingMode::Palimpsest && ref == DeckRef::B)
                                 ? (0.20f + 0.80f * _core.palimpsest_vca())
-                                : (d.is_muted() ? 0.25f : 1.0f);
+                                : (is_reel ? (d.reel().is_playing() ? 1.0f : 0.38f)
+                                           : (d.is_muted() ? 0.25f : 1.0f));
 
-    const float p0 = d.line(0).norm_pos();
-    const float p1 = d.line(1).norm_pos();
     const bool rev = d.is_reverse();
     const size_t len0 = d.line(0).length();
 
     auto& dis0 = _core.deck(ref).line(0).disintegrator();
     auto& dis1 = _core.deck(ref).line(1).disintegrator();
 
+    const float p0        = is_reel ? d.reel().norm_pos() : d.line(0).norm_pos();
+    const float p1        = d.line(1).norm_pos();
+    const float win_start = d.reel().norm_win_start();
+    const float win_size  = d.reel().norm_win_size();
+    const bool  is_subwin = is_reel && (win_size < 0.995f);
+    const float vis_win   = std::fmax(win_size, 1.0f / static_cast<float>(kRingBins));
+    const bool  is_rec    = is_reel && d.reel().is_recording();
+
+    // Ring rendering constants (tuned for Ws2812 gamma=2.6 after sqrt pre-lift)
+    static constexpr float kInvBins          = 1.0f / static_cast<float>(kRingBins);
+    static constexpr float kEnergyKnee       = 0.14f; // Soft-compression half-point for bin RMS energy
+    static constexpr float kOutOfWinDim      = 0.14f; // Dimmed full-tape outline outside active Reel window
+    static constexpr float kSparkDecay62Hz   = 0.88f; // ~180 ms ember afterglow @ 62.5 Hz TIM5 LED refresh
+    static constexpr float kEdgeTickHalfW    = 0.8f * kInvBins;
+
     for (uint8_t b = 0; b < kRingBins; ++b) {
-        const float bin_norm = (static_cast<float>(b) + 0.5f) * (1.0f / static_cast<float>(kRingBins));
-        const float rms = is_phantom
+        const float bin_norm = (static_cast<float>(b) + 0.5f) * kInvBins;
+
+        bool in_win  = true;
+        bool on_edge = false;
+        if (is_subwin) {
+            float rel_bin = bin_norm - win_start;
+            if (rel_bin < 0.0f) rel_bin += 1.0f;
+            in_win  = (rel_bin <= vis_win);
+            on_edge = (rel_bin < kInvBins) || (std::fabs(rel_bin - vis_win) < kEdgeTickHalfW);
+        }
+        const float win_scale = in_win ? 1.0f : kOutOfWinDim;
+
+        const bool single_line = is_reel || is_phantom;
+        const float rms = single_line
                               ? d.line(0).bin_rms(b)
                               : (0.65f * d.line(0).bin_rms(b) + 0.35f * d.line(1).bin_rms(b));
-        const float energy = rms / (0.14f + rms);
+        const float energy = rms / (kEnergyKnee + rms);
 
         const float h0 = dis0.health_bin32(b);
         const float h1 = dis1.health_bin32(b);
-        const float health = is_phantom ? h0 : (0.75f * h0 + 0.25f * h1);
-        const float crater_mask = health * health;
-        const float rim = 4.0f * health * (1.0f - health);
+        const float health = single_line ? h0 : (0.75f * h0 + 0.25f * h1);
+        const float crater_mask = health * health;        // Quadratic contrast keeps eroded craters pitch black
+        const float rim = 4.0f * health * (1.0f - health); // Peaks at 1.0 along crater edges (health = 0.5)
 
-        // Chasing playhead comets (Line 1 = crisp White, Line 2 = Magenta on A / Gold on B)
+        // Directional playhead comets: Line 1 / Reel = crisp White; Cosmos Line 2 = Magenta (A) / Gold (B)
         const float c0 = comet_intensity(static_cast<float>(b), p0, rev);
-        const float c1 = comet_intensity(static_cast<float>(b), p1, rev) * (is_phantom ? 0.60f : 1.0f);
+        const float c1 = is_reel ? 0.0f : (comet_intensity(static_cast<float>(b), p1, rev) * (is_phantom ? 0.60f : 1.0f));
 
-        // Fast deterministic sparkle modulation so oxide flakes visibly glint & detach
+        // Fast deterministic sparkle modulation (Knuth golden-ratio hash) so oxide flakes glint & detach
         uint32_t h = (static_cast<uint32_t>(b) * 0x9E3779B1u) ^ ((tick >> 1) * 0x85EBCA6Bu);
         h ^= h >> 15;
         const float sparkle = 0.55f + 0.45f * (static_cast<float>(h & 0xFFu) * (1.0f / 255.0f));
 
-        // Always-on oxide flaking: visible glints along tape's defect map + blazing sparks when Grit erodes
-        const float live_spark = std::fmax(dis0.flake_spark(b), 0.70f * dis1.flake_spark(b));
+        // Always-on oxide flaking along tape's defect map + blazing sparks when Grit actively sheds
+        const float live_spark = is_reel ? dis0.flake_spark(b)
+                                         : std::fmax(dis0.flake_spark(b), 0.70f * dis1.flake_spark(b));
         const float defect = dis0.visual_flake_at(bin_norm, len0);
-        const float always_flake = defect * (0.28f + 0.45f * std::fmax(c0, c1)) * crater_mask;
-        const float flake_lvl = std::clamp((always_flake + 1.15f * live_spark) * sparkle + 0.35f * rim, 0.0f, 1.0f) * pal_boost;
+        const float always_flake = defect * (0.26f + 0.45f * std::fmax(c0, c1)) * crater_mask;
+        const float flake_lvl = std::clamp((always_flake + 1.15f * live_spark) * sparkle + 0.35f * rim, 0.0f, 1.0f)
+                                * win_scale * pal_boost;
 
-        // Layer 1: Bright warm tape ribbon darkened into black craters where oxide shed
-        const float tape_lvl = (0.24f + 0.56f * energy) * crater_mask * pal_boost;
-        float r = base_r * tape_lvl;
-        float g = base_g * tape_lvl;
+        // Layer 1: Warm tape ribbon darkened into black craters where oxide shed
+        const float tape_lvl = (0.25f + 0.57f * energy) * crater_mask * win_scale * pal_boost;
+        float r  = base_r * tape_lvl;
+        float g  = base_g * tape_lvl;
         float bl = base_b * tape_lvl;
 
+        if (is_rec && in_win) {
+            r += 0.28f * _breathe_bright; // Subtle breathing red glow inside active window while recording
+        }
+        if (on_edge) {
+            r  += 0.35f * pal_boost;      // Crisp cyan-white ticks marking sliced Reel window boundaries
+            g  += 0.50f * pal_boost;
+            bl += 0.55f * pal_boost;
+        }
+
         // Layer 2: Oxide flaking sparks (Grit mode color + white-hot core on heavy shedding)
-        const float hot = live_spark * live_spark * 0.45f * sparkle * pal_boost;
+        const float hot = live_spark * live_spark * 0.45f * sparkle * win_scale * pal_boost;
         r  += flk_r * flake_lvl + hot;
         g  += flk_g * flake_lvl + hot;
         bl += flk_b * flake_lvl + hot;
 
-        // Layer 3: Two chasing playhead comets on top of the shedding tape
-        const float head0 = c0 * 1.15f * pal_boost;
+        // Layer 3: High-contrast playhead comet(s) chasing over the shedding tape
+        const float head0 = c0 * 1.18f * pal_boost;
         const float head1 = c1 * 1.10f * pal_boost;
         r  += head0 + h2_r * head1;
         g  += head0 + h2_g * head1;
@@ -877,18 +1017,24 @@ void CosmosUI::_draw_ring(const DeckRef ref)
         ring.set_point(b, 1.0f);
     }
 
-    // Decay live shedding sparks smoothly (~180 ms ember afterglow @ 62.5 Hz)
-    dis0.decay_flake_sparks(0.88f);
-    dis1.decay_flake_sparks(0.88f);
+    dis0.decay_flake_sparks(kSparkDecay62Hz);
+    if (!is_reel) dis1.decay_flake_sparks(kSparkDecay62Hz);
 
     // Temporary knob overlays on move
     _show_value(_feedback[i], ring, base_col);
     _show_value(_dry_wet[i], ring, kWhite);
-    _show_value(_size[i], ring, base_col);
-    _show_value(_blur[i], ring, kCyan);
+    if (is_reel) {
+        _show_value(_reel_size[i], ring, base_col);
+        _show_value(_reel_pos[i], ring, kCyan);
+        _show_value(_reel_env[i], ring, kMint);
+    }
+    else {
+        _show_value(_size[i], ring, base_col);
+        _show_value(_blur[i], ring, kCyan);
+        _show_value(_line2_ratio[i], ring, head2_col);
+        _show_value(_supcom[i], ring, kMint);
+    }
     _show_value(_pitch[i], ring, kWhite);
-    _show_value(_line2_ratio[i], ring, head2_col);
-    _show_value(_supcom[i], ring, kMint);
     _show_value(_drift_rate[i], ring, kViolet);
     _show_value(_drift_depth[i], ring, kViolet);
 

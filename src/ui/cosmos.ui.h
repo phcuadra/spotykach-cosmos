@@ -107,7 +107,7 @@ private:
     TimeInterval<1000> _value_display_timeout;
     SpeedMap<60> _speed_map;
 
-    // Per-deck MValues (soft pickup across Alt / Grit / Flux layers)
+    // Per-deck MValues (soft pickup across Alt / Grit / Flux / Reel layers)
     std::array<MValue, kDecksCount> _feedback;
     std::array<MValue, kDecksCount> _dry_wet;
     std::array<MValue, kDecksCount> _size;
@@ -117,6 +117,10 @@ private:
     std::array<MValue, kDecksCount> _supcom;
     std::array<MValue, kDecksCount> _drift_rate;
     std::array<MValue, kDecksCount> _drift_depth;
+
+    std::array<MValue, kDecksCount> _reel_pos;
+    std::array<MValue, kDecksCount> _reel_size;
+    std::array<MValue, kDecksCount> _reel_env;
 
     std::array<MValue, kDecksCount> _grit_rate;
     std::array<MValue, kDecksCount> _grit_patch;
