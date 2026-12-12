@@ -27,8 +27,7 @@ static constexpr uint32_t kHallBlue      = 0x5CE1FF; // Giant Hall
 static constexpr uint32_t kFilterLP      = 0x7F1EA6;
 static constexpr uint32_t kFilterHP      = 0x29C745;
 static constexpr uint32_t kChorusRose    = 0xFF3A7A; // BBD Stereo Chorus (Warm Rose/Coral)
-static constexpr uint32_t kSmearCloudA   = 0x28D4B8; // Deck A Smear cloud (Deep Teal-Aqua mist)
-static constexpr uint32_t kSmearCloudB   = 0x4478FF; // Deck B Smear cloud (Deep Sapphire-Ice mist)
+static constexpr uint32_t kSmearAqua     = 0x28D4B8; // Smear Reverb cloud (Teal-Aqua mist)
 
 static constexpr std::array<uint32_t, kStorageTapeCount> kTapeColor = {
     0x0055FF, // Blue
@@ -39,14 +38,14 @@ static constexpr std::array<uint32_t, kStorageTapeCount> kTapeColor = {
     0xFFDE21  // Yellow
 };
 
-uint32_t deck_color(const DeckRef ref)
+uint32_t engine_mode_color(const CosmosDeck::EngineMode m)
 {
-    return (ref == DeckRef::A) ? kAmber : kIndigo;
-}
-
-uint32_t deck_line2_color(const DeckRef ref)
-{
-    return (ref == DeckRef::A) ? kGold : kViolet;
+    switch (m) {
+        case CosmosDeck::EngineMode::Reel:   return kAmber;
+        case CosmosDeck::EngineMode::Cosmos: return kIndigo;
+        case CosmosDeck::EngineMode::Smear:  return kSmearAqua;
+    }
+    return kIndigo;
 }
 
 uint32_t grit_mode_color(const CosmosDeck::GritMode m)
@@ -415,56 +414,74 @@ void CosmosUI::_process_switches()
     auto& da = _core.deck(DeckRef::A);
     auto& db = _core.deck(DeckRef::B);
 
-    // Debounce per-deck 3-way Mod switches by 20 ms so mechanical contact bounce never
-    // double-triggers Reel (Up) <-> Cosmos (Center) <-> Smear (Down) transitions.
-    //   Mod A: SR1 bit 1 = Up (Reel), SR1 bit 0 = Down (Smear), neither = Center (Cosmos)
-    //   Mod B: SR2 bit 5 = Up (Reel), SR2 bit 4 = Down (Smear), neither = Center (Cosmos)
-    using Mode = CosmosDeck::EngineMode;
-    static constexpr uint32_t kModDebounceMs = 20;
-    static Mode     mod_debounced[kDecksCount] = { Mode::Cosmos, Mode::Cosmos };
-    static Mode     mod_raw_prev[kDecksCount]  = { Mode::Cosmos, Mode::Cosmos };
-    static uint32_t mod_change_ms[kDecksCount] = { 0, 0 };
+    // Debounce per-deck 3-way Mode switches (labeled Reel / Slice / Drift) by 20 ms so
+    // mechanical contact bounce never double-triggers Reel <-> Cosmos <-> Smear transitions.
+    //   Mode A: SR1 bit 7 = Up (Reel), neither = Center (Cosmos), SR1 bit 6 = Down (Smear)
+    //   Mode B: SR2 bit 3 = Up (Reel), neither = Center (Cosmos), SR2 bit 2 = Down (Smear)
+    using Mode  = CosmosDeck::EngineMode;
+    using Scale = CosmosDeck::LengthScale;
+    static constexpr uint32_t kModeDebounceMs  = 20;
+    static constexpr uint32_t kScaleDebounceMs = 15;
+    static Mode     mode_debounced[kDecksCount]  = { Mode::Cosmos, Mode::Cosmos };
+    static Mode     mode_raw_prev[kDecksCount]   = { Mode::Cosmos, Mode::Cosmos };
+    static uint32_t mode_change_ms[kDecksCount]  = { 0, 0 };
+    static Scale    scale_debounced[kDecksCount] = { Scale::Medium, Scale::Medium };
+    static Scale    scale_raw_prev[kDecksCount]  = { Scale::Medium, Scale::Medium };
+    static uint32_t scale_change_ms[kDecksCount] = { 0, 0 };
     const uint32_t now = System::GetNow();
+
     const Mode raw_mode[kDecksCount] = {
-        sr1.test(1) ? Mode::Reel : (sr1.test(0) ? Mode::Smear : Mode::Cosmos),
-        sr2.test(5) ? Mode::Reel : (sr2.test(4) ? Mode::Smear : Mode::Cosmos)
+        sr1.test(7) ? Mode::Reel : (sr1.test(6) ? Mode::Smear : Mode::Cosmos),
+        sr2.test(3) ? Mode::Reel : (sr2.test(2) ? Mode::Smear : Mode::Cosmos)
+    };
+
+    // Per-deck 3-way Mod switches (Follow / Wave) control Length Scale (top-to-bottom: Short / Medium / Long):
+    //   Mod A: SR1 bit 1 = Up/Follow (Short), neither = Center (Medium), SR1 bit 0 = Down/Square (Long)
+    //   Mod B: SR2 bit 5 = Up/Follow (Short), neither = Center (Medium), SR2 bit 4 = Down/Saw (Long)
+    const Scale raw_scale[kDecksCount] = {
+        sr1.test(1) ? Scale::Short : (sr1.test(0) ? Scale::Long : Scale::Medium),
+        sr2.test(5) ? Scale::Short : (sr2.test(4) ? Scale::Long : Scale::Medium)
     };
 
     if (_state == State::init_values) {
         for (size_t d = 0; d < kDecksCount; ++d) {
-            mod_debounced[d] = raw_mode[d];
-            mod_raw_prev[d]  = raw_mode[d];
-            mod_change_ms[d] = now;
+            mode_debounced[d]  = raw_mode[d];
+            mode_raw_prev[d]   = raw_mode[d];
+            mode_change_ms[d]  = now;
+            scale_debounced[d] = raw_scale[d];
+            scale_raw_prev[d]  = raw_scale[d];
+            scale_change_ms[d] = now;
         }
-        da.set_engine_mode(mod_debounced[0], true);
-        db.set_engine_mode(mod_debounced[1], true);
+        da.set_engine_mode(mode_debounced[0], true);
+        db.set_engine_mode(mode_debounced[1], true);
+        da.set_length_scale(scale_debounced[0]);
+        db.set_length_scale(scale_debounced[1]);
     }
     else {
         for (size_t d = 0; d < kDecksCount; ++d) {
-            if (raw_mode[d] != mod_raw_prev[d]) {
-                mod_raw_prev[d] = raw_mode[d];
-                mod_change_ms[d] = now;
+            if (raw_mode[d] != mode_raw_prev[d]) {
+                mode_raw_prev[d] = raw_mode[d];
+                mode_change_ms[d] = now;
             }
-            else if (raw_mode[d] != mod_debounced[d] && (now - mod_change_ms[d]) >= kModDebounceMs) {
-                mod_debounced[d] = raw_mode[d];
-                _core.deck(static_cast<DeckRef>(d)).set_engine_mode(mod_debounced[d], false);
+            else if (raw_mode[d] != mode_debounced[d] && (now - mode_change_ms[d]) >= kModeDebounceMs) {
+                mode_debounced[d] = raw_mode[d];
+                _core.deck(static_cast<DeckRef>(d)).set_engine_mode(mode_debounced[d], false);
+            }
+
+            if (raw_scale[d] != scale_raw_prev[d]) {
+                scale_raw_prev[d] = raw_scale[d];
+                scale_change_ms[d] = now;
+            }
+            else if (raw_scale[d] != scale_debounced[d] && (now - scale_change_ms[d]) >= kScaleDebounceMs) {
+                scale_debounced[d] = raw_scale[d];
+                _core.deck(static_cast<DeckRef>(d)).set_length_scale(scale_debounced[d]);
             }
         }
     }
-
-    // Deck A 3-way Mode Switch (SR1 bits 6/7): Short / Medium / Long
-    if (sr1.test(6))      da.set_length_scale(CosmosDeck::LengthScale::Long);
-    else if (sr1.test(7)) da.set_length_scale(CosmosDeck::LengthScale::Short);
-    else                  da.set_length_scale(CosmosDeck::LengthScale::Medium);
 
     // Size/Pos CV A routing switch (SR1 bits 4/5: Up=Size, Center=Both, Down=Pos/Blur)
     _cv_blur_on[0] = sr1.test(5) || !sr1.test(4);
     _cv_size_on[0] = sr1.test(4) || !sr1.test(5);
-
-    // Deck B 3-way Mode Switch (SR2 bits 2/3): Short / Medium / Long
-    if (sr2.test(2))      db.set_length_scale(CosmosDeck::LengthScale::Long);
-    else if (sr2.test(3)) db.set_length_scale(CosmosDeck::LengthScale::Short);
-    else                  db.set_length_scale(CosmosDeck::LengthScale::Medium);
 
     // Size/Pos CV B routing switch (SR2 bits 0/1: Up=Size, Center=Both, Down=Pos/Blur)
     _cv_blur_on[1] = sr2.test(1) || !sr2.test(0);
@@ -730,9 +747,11 @@ void CosmosUI::_draw_leds()
     _led[Hardware::LED_ALT_A].set(_hw);
     _led[Hardware::LED_ALT_B].set(_hw);
 
-    // Drift visual on Cycle LEDs
-    _hw.leds.Set(Hardware::LED_CYCLE_A, kAmber, 0.25f + 0.75f * _core.deck(DeckRef::A).drift_visual());
-    _hw.leds.Set(Hardware::LED_CYCLE_B, kIndigo, 0.25f + 0.75f * _core.deck(DeckRef::B).drift_visual());
+    // Drift visual on Cycle LEDs (matches each deck's active mode color)
+    _hw.leds.Set(Hardware::LED_CYCLE_A, engine_mode_color(_core.deck(DeckRef::A).engine_mode()),
+                 0.25f + 0.75f * _core.deck(DeckRef::A).drift_visual());
+    _hw.leds.Set(Hardware::LED_CYCLE_B, engine_mode_color(_core.deck(DeckRef::B).engine_mode()),
+                 0.25f + 0.75f * _core.deck(DeckRef::B).drift_visual());
 
     // Crossfader LEDs (in Palimpsest mode, Fader B glows with live Palimpsest VCA!)
     if (_core.coupling() == CosmosCore::CouplingMode::Palimpsest) {
@@ -824,9 +843,7 @@ void CosmosUI::_draw_transport(const DeckRef ref)
         return;
     }
 
-    const uint32_t mode_col = d.is_smear_mode()
-                                  ? (ref == DeckRef::A ? kSmearCloudA : kSmearCloudB)
-                                  : deck_color(ref);
+    const uint32_t mode_col = engine_mode_color(d.engine_mode());
     if (d.is_reel_mode()) {
         if (d.reel().is_recording()) {
             _led[play_id].on(kRed, 0.95f);
@@ -835,7 +852,7 @@ void CosmosUI::_draw_transport(const DeckRef ref)
             _led[play_id].on(mode_col, 0.85f);
         }
         else {
-            // Stopped reel: dim breathing deck color
+            // Stopped reel: dim breathing mode color
             _led[play_id].on(mode_col, 0.18f * _breathe_bright);
         }
     }
@@ -846,12 +863,12 @@ void CosmosUI::_draw_transport(const DeckRef ref)
         _led[play_id].on(mode_col, 0.75f);
     }
     else {
-        // Muted while drifting underneath: dim breathing deck/mode color
+        // Muted while drifting underneath: dim breathing mode color
         _led[play_id].on(mode_col, 0.18f * _breathe_bright);
     }
 
     if (d.is_reverse()) {
-        _led[rev_id].on(deck_line2_color(ref), 0.95f);
+        _led[rev_id].on(kGold, 0.95f);
     }
 }
 
@@ -955,13 +972,9 @@ void CosmosUI::_draw_ring(const DeckRef ref)
     const bool is_reel    = d.is_reel_mode();
     const bool is_smear   = d.is_smear_mode();
     const bool is_phantom = (d.grit_mode() == CosmosDeck::GritMode::PhantomBleed);
-    const uint32_t base_col = is_smear
-                                  ? (ref == DeckRef::A ? kSmearCloudA : kSmearCloudB)
-                                  : deck_color(ref);
+    const uint32_t base_col  = engine_mode_color(d.engine_mode());
     const uint32_t flake_col = grit_mode_color(d.grit_mode());
-    const uint32_t head2_col = is_phantom
-                                   ? kPhantomViolet
-                                   : (ref == DeckRef::A ? 0xFF2490u : kGold); // Magenta on A, Gold on B
+    const uint32_t head2_col = is_phantom ? kPhantomViolet : kGold;
 
     float base_r, base_g, base_b;
     float flk_r, flk_g, flk_b;
