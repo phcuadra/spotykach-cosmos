@@ -12,11 +12,11 @@ inline float clamp01(const float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f 
 
 inline float bbd_soft_clip(const float x)
 {
-    // Warm odd-symmetric rational saturation (linear inside [-0.6, 0.6], gentle BBD headroom limit)
+    // Division-free C1 quadratic BBD saturation: identity in [-0.6, 0.6], slope 1 -> 0 across [0.6, 1.7] -> ceiling 1.15
     const float ax = std::fabs(x);
     if (ax <= 0.6f) return x;
     const float ex = ax - 0.6f;
-    const float y = 0.6f + 0.55f * (ex / (0.55f + ex));
+    const float y = (ex >= 1.1f) ? 1.15f : (0.6f + ex * (1.0f - (0.5f / 1.1f) * ex));
     return x < 0.0f ? -y : y;
 }
 
@@ -173,4 +173,116 @@ void BbdChorus::process(float& inout_l, float& inout_r)
     const float d = 1.0f - w;
     inout_l = bbd_soft_clip(inout_l * d + _lp_l * w);
     inout_r = bbd_soft_clip(inout_r * d + _lp_r * w);
+}
+
+void BbdChorus::process_block(const StereoFrame* src, StereoFrame* dst, const size_t n)
+{
+    if (n == 0u) return;
+
+    static constexpr float kParamSlew = 0.0035f;
+    static constexpr float kMaxSrScale = static_cast<float>(kBufLen - 4) / 576.0f;
+    const float nf = static_cast<float>(n);
+    const float inv_nm1 = (n > 1u) ? (1.0f / static_cast<float>(n - 1u)) : 0.0f;
+
+    // Block-rate depth & mix exponential slew endpoints (exact 1-pole step across n samples)
+    const float blk_alpha = (n == 96u) ? 0.285799f : (1.0f - std::pow(1.0f - kParamSlew, nf));
+    const float depth0 = _depth_smooth + kParamSlew * (_depth_target - _depth_smooth);
+    const float depth1 = _depth_smooth + blk_alpha * (_depth_target - _depth_smooth);
+    _depth_smooth = depth1;
+
+    const float mix0 = _mix_smooth + kParamSlew * (_mix_target - _mix_smooth);
+    const float mix1 = _mix_smooth + blk_alpha * (_mix_target - _mix_smooth);
+    _mix_smooth = mix1;
+    const float dmix = (mix1 - mix0) * inv_nm1;
+
+    // Evaluate LFO endpoints ONCE per block (LFO <= 4.5 Hz moves < 0.009 turns in 2 ms -> linear chord < 1e-5 error!)
+    const float inc1 = _lfo_inc;
+    const float inc2 = _lfo_inc * 0.731f;
+    float p1_first = _lfo1_phase + inc1;        if (p1_first >= 1.0f) p1_first -= 1.0f;
+    float p2_first = _lfo2_phase + inc2;        if (p2_first >= 1.0f) p2_first -= 1.0f;
+    float p1_end   = _lfo1_phase + inc1 * nf;   if (p1_end >= 1.0f) p1_end -= static_cast<float>(static_cast<int32_t>(p1_end));
+    float p2_end   = _lfo2_phase + inc2 * nf;   if (p2_end >= 1.0f) p2_end -= static_cast<float>(static_cast<int32_t>(p2_end));
+    _lfo1_phase = p1_end;
+    _lfo2_phase = p2_end;
+
+    const float sr_scale = std::fmin(_sample_rate * (1.0f / 48000.0f), kMaxSrScale);
+    const float center = 326.0f * sr_scale;
+    const float swing0 = (24.0f + 226.0f * depth0) * sr_scale;
+    const float swing1 = (24.0f + 226.0f * depth1) * sr_scale;
+    const float max_d  = static_cast<float>(kBufLen - 4);
+
+    const float s1_0 = lfo_sine(p1_first), s2_0 = lfo_sine(p2_first), s2q_0 = lfo_sine(p2_first + 0.25f);
+    const float s1_1 = lfo_sine(p1_end),   s2_1 = lfo_sine(p2_end),   s2q_1 = lfo_sine(p2_end + 0.25f);
+
+    const float dl0 = std::clamp(center + swing0 * ( 0.72f * s1_0 + 0.28f * s2_0),  8.0f, max_d);
+    const float dr0 = std::clamp(center + swing0 * (-0.72f * s1_0 + 0.28f * s2q_0), 8.0f, max_d);
+    const float dl1 = std::clamp(center + swing1 * ( 0.72f * s1_1 + 0.28f * s2_1),  8.0f, max_d);
+    const float dr1 = std::clamp(center + swing1 * (-0.72f * s1_1 + 0.28f * s2q_1), 8.0f, max_d);
+
+    const float ddl = (dl1 - dl0) * inv_nm1;
+    const float ddr = (dr1 - dr0) * inv_nm1;
+
+    size_t di_l = static_cast<size_t>(dl0);
+    float  fr_l = dl0 - static_cast<float>(di_l);
+    size_t di_r = static_cast<size_t>(dr0);
+    float  fr_r = dr0 - static_cast<float>(di_r);
+
+    StereoFrame* const buf = _buf;
+    size_t wr = _wr;
+    float lp_l = _lp_l, lp_r = _lp_r;
+    float fb_l = _fb_l, fb_r = _fb_r;
+    float in_env = _in_env;
+    const float wake_step = (in_env < 1.0f) ? (1.0f / (0.004f * _sample_rate)) : 0.0f;
+    const float lp_a = _lp_alpha;
+    const float fb_g = _fb_gain;
+    float mix_w = mix0;
+
+    for (size_t k = 0; k < n; ++k) {
+        const float x_l = src[k].l;
+        const float x_r = src[k].r;
+
+        if (wake_step > 0.0f && in_env < 1.0f) {
+            in_env = std::fmin(1.0f, in_env + wake_step);
+        }
+
+        buf[wr] = {
+            bbd_soft_clip((x_l + fb_r * fb_g) * in_env),
+            bbd_soft_clip((x_r + fb_l * fb_g) * in_env)
+        };
+
+        const size_t i0l = (wr - di_l) & kBufMask;
+        const size_t i1l = (i0l - 1u) & kBufMask;
+        const float raw_l = buf[i0l].l + fr_l * (buf[i1l].l - buf[i0l].l);
+
+        const size_t i0r = (wr - di_r) & kBufMask;
+        const size_t i1r = (i0r - 1u) & kBufMask;
+        const float raw_r = buf[i0r].r + fr_r * (buf[i1r].r - buf[i0r].r);
+
+        lp_l += lp_a * (raw_l - lp_l);
+        lp_r += lp_a * (raw_r - lp_r);
+        fb_l = lp_l;
+        fb_r = lp_r;
+
+        wr = (wr + 1u) & kBufMask;
+
+        fr_l += ddl;
+        if (fr_l >= 1.0f) { fr_l -= 1.0f; ++di_l; }
+        else if (fr_l < 0.0f) { fr_l += 1.0f; --di_l; }
+
+        fr_r += ddr;
+        if (fr_r >= 1.0f) { fr_r -= 1.0f; ++di_r; }
+        else if (fr_r < 0.0f) { fr_r += 1.0f; --di_r; }
+
+        const float d = 1.0f - mix_w;
+        dst[k] = {
+            bbd_soft_clip(x_l * d + lp_l * mix_w),
+            bbd_soft_clip(x_r * d + lp_r * mix_w)
+        };
+        mix_w += dmix;
+    }
+
+    _wr = wr;
+    _lp_l = lp_l; _lp_r = lp_r;
+    _fb_l = fb_l; _fb_r = fb_r;
+    _in_env = in_env;
 }

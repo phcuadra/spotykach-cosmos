@@ -60,6 +60,34 @@ class BiquadSection {
             return y;
         }
 
+        // Register-resident interleaved stereo block processing (zero coefficient/state reloads per sample)
+        template <typename FrameT>
+        inline void ProcessStereoFrames(const FrameT* src, FrameT* dst, const size_t n)
+        {
+            const float b0 = coefs_[0];
+            const float b1 = coefs_[1];
+            const float b2 = coefs_[2];
+            const float a1 = coefs_[3];
+            const float a2 = coefs_[4];
+            float s1l = s1_[0], s2l = s2_[0];
+            float s1r = s1_[1], s2r = s2_[1];
+            for (size_t k = 0; k < n; ++k) {
+                const float xl = src[k].l;
+                const float yl = b0 * xl + s1l;
+                s1l = s2l + xl * b1 - a1 * yl;
+                s2l = b2 * xl - a2 * yl;
+
+                const float xr = src[k].r;
+                const float yr = b0 * xr + s1r;
+                s1r = s2r + xr * b1 - a1 * yr;
+                s2r = b2 * xr - a2 * yr;
+
+                dst[k] = { yl, yr };
+            }
+            s1_[0] = s1l; s2_[0] = s2l;
+            s1_[1] = s1r; s2_[1] = s2r;
+        }
+
     private:
         // coef
         Coefficients coefs_{0, 0, 0, 0, 0};
@@ -148,6 +176,15 @@ class BiquadCascade {
             for (auto &biquad : biquads_) {
                 sampL = biquad.Process(sampL, 0);
                 sampR = biquad.Process(sampR, 1);
+            }
+        }
+
+        template <typename FrameT>
+        inline void ProcessStereoFrames(const FrameT* src, FrameT* dst, const size_t n)
+        {
+            biquads_[0].ProcessStereoFrames(src, dst, n);
+            for (size_t i = 1; i < NumSections; ++i) {
+                biquads_[i].ProcessStereoFrames(dst, dst, n);
             }
         }
 

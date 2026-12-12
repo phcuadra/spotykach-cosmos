@@ -198,27 +198,106 @@ public:
     // WAV seeding (SD card load)
     void finalize_loaded_wav(const size_t loaded_frames, const bool line2_only);
 
-    // Split per-sample stages (orchestrated by CosmosCore so 4x4 coupled Blur & Hybrid modes work seamlessly)
+    // Block-rate control staging buffer (1 LFO trig & 1 idle-decay per 96-sample block for ALL modes!)
+    struct BlockCtrl {
+        float rec[kAudioBlockSize];
+        float fb[kAudioBlockSize];
+        float erase[kAudioBlockSize];
+        float grit_smear[kAudioBlockSize];
+        float drift0_pan[kAudioBlockSize];
+        float drift0_uni[kAudioBlockSize];
+        float drift0_tap[kAudioBlockSize];
+        float drift1_pan[kAudioBlockSize];
+        float drift1_tap[kAudioBlockSize];
+    };
+
+    // Split per-sample & block-batched stages (orchestrated by CosmosCore)
     void apply_pending_controls();
-    void begin_sample(const StereoFrame& dry_in, const bool frozen = false);
+    void begin_sample(const StereoFrame& dry_in, const bool frozen = false, const bool defer_smear_gate = false);
+    void begin_block(const StereoFrame* dry_in,
+                     BlockCtrl& ctrl,
+                     const size_t n,
+                     const bool frozen,
+                     const bool defer_smear_gate,
+                     const bool need_cos,
+                     const bool need_reel);
+    void begin_block_smear(const StereoFrame* dry_in,
+                           float* rec_out,
+                           float* fb_out,
+                           float* erase_out,
+                           float* drift_out,
+                           float* grit_out,
+                           const size_t n,
+                           const bool frozen);
     void read_lines(StereoFrame& fb0, StereoFrame& fb1, StereoFrame& out0, StereoFrame& out1);
+    void read_lines_tap(const float tap0, const float tap1, StereoFrame& fb0, StereoFrame& fb1, StereoFrame& out0, StereoFrame& out1);
     void read_lines(StereoFrame& out0, StereoFrame& out1);
     void route_internal_blur(const StereoFrame& r0, const StereoFrame& r1, StereoFrame& fb0, StereoFrame& fb1);
     void route_internal_blur_cs(const BlurMatrix::Coeff& k, const StereoFrame& r0, const StereoFrame& r1, StereoFrame& fb0, StereoFrame& fb1);
     void write_lines(const StereoFrame& fb_in0, const StereoFrame& fb_in1, const StereoFrame& dry_in, const bool frozen);
+    void write_lines_ctrl(const StereoFrame& fb_in0,
+                          const StereoFrame& fb_in1,
+                          const StereoFrame& dry_in,
+                          const float cur_fb,
+                          const float cur_rec,
+                          const float cur_erase,
+                          const bool frozen);
+    void process_cosmos_frozen_block(const BlockCtrl& ctrl, StereoFrame* cos_wet_out, const size_t n);
+    void read_lines_block(const BlockCtrl& ctrl,
+                          StereoFrame* fb0,
+                          StereoFrame* fb1,
+                          StereoFrame* sh0,
+                          StereoFrame* sh1,
+                          const size_t n);
+    void write_lines_block(StereoFrame* fb_in0,
+                           StereoFrame* fb_in1,
+                           const StereoFrame* dry_in,
+                           const BlockCtrl& ctrl,
+                           const bool frozen,
+                           const size_t n);
     StereoFrame process_reel(const StereoFrame& dry_in, const bool frozen);
+    StereoFrame process_reel_ctrl(const StereoFrame& dry_in,
+                                  const float cur_fb,
+                                  const float cur_erase,
+                                  const float pan0,
+                                  const float tap0,
+                                  const bool frozen);
     StereoFrame process_smear(const StereoFrame& dry_in,
                               const StereoFrame& cos_wet,
                               const StereoFrame& reel_wet,
                               const StereoFrame& coupled_in,
                               const bool frozen);
+    void process_smear_block(const StereoFrame* dry_in,
+                             const StereoFrame* cos_wet,
+                             const StereoFrame* reel_wet,
+                             const StereoFrame* coupled_in,
+                             const float* rec_gate,
+                             const float* fb_gain,
+                             const float* erase_mult,
+                             const float* drift_uni,
+                             const float* grit_gate,
+                             StereoFrame* smear_out,
+                             const size_t n,
+                             const bool frozen);
     StereoFrame render_cosmos_wet(const StereoFrame& r0, const StereoFrame& r1);
+    StereoFrame render_cosmos_wet_pan(const StereoFrame& r0, const StereoFrame& r1, const float pan0, const float pan1);
     StereoFrame render_deck_output(const StereoFrame& cos_wet,
                                    const StereoFrame& reel_wet,
                                    const StereoFrame& smear_wet,
                                    const StereoFrame& dry_in);
+    void render_deck_output_block(const StereoFrame* cos_wet,
+                                  const StereoFrame* reel_wet,
+                                  const StereoFrame* smear_wet,
+                                  const StereoFrame* dry_in,
+                                  StereoFrame* out_buf,
+                                  const size_t n);
     StereoFrame render_deck_output(const StereoFrame& cos_wet, const StereoFrame& reel_wet, const StereoFrame& dry_in);
     StereoFrame render_output(const StereoFrame& r0, const StereoFrame& r1, const StereoFrame& dry_in);
+
+    float cur_rec_gate() const  { return _cur_rec_gate; }
+    float cur_fb() const        { return _cur_fb; }
+    float cur_erase() const     { return _cur_erase; }
+    float cur_grit_gate() const { return _cur_grit_gate; }
 
     // Telemetry for Palimpsest cross-deck VCA & LED rings
     DriftingLine& line(const size_t idx) { return _lines[idx & 1]; }
@@ -237,7 +316,7 @@ private:
 
     static constexpr int32_t kModeXfadeSamples = 1920; // 40 ms click-free Cosmos <-> Reel <-> Smear crossfade @ 48 kHz
     static constexpr float   kModeXfadeStep    = 1.0f / static_cast<float>(kModeXfadeSamples);
-    static constexpr float   kMeltStep         = 1.0f / (0.35f * kSampleRate); // 350 ms Melt-In feed into Smear
+    static constexpr float   kMeltStep         = 1.0f / (0.75f * kSampleRate); // 750 ms Melt-In feed into Smear
 
     DeckRef _ref;
     float   _sample_rate;
@@ -305,6 +384,7 @@ private:
     float   _cur_rec_gate;
     float   _cur_fb;
     float   _cur_erase;
+    float   _cur_grit_gate;
 
     size_t _base_len[kLinesPerDeck];
     bool   _has_wav_seed;

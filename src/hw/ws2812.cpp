@@ -132,7 +132,7 @@ class Ws2812::Impl
     uint8_t led_data_[Ws2812::kMaxNumLEDs][3]; /**< RGB data */
     uint8_t brightness_[Ws2812::kMaxNumLEDs];
 
-    bool dma_ready_;
+    volatile bool dma_ready_;
 
     uint8_t gammaCorrectionLUT_8Bit_[256];
     int16_t dither_;
@@ -351,17 +351,39 @@ void Ws2812::Impl::Init(const Ws2812::Config& config)
 void Ws2812::Impl::Show()
 {
     if(!isDMAReady())
-        return;
+    {
+        // Recover if DMA finished or errored without firing PulseFinishedCallback
+        if(timhdma.State == HAL_DMA_STATE_READY)
+        {
+            dma_ready_ = true;
+        }
+        else if(timhdma.State == HAL_DMA_STATE_ERROR)
+        {
+            HAL_DMA_Abort(&timhdma);
+            if(HAL_DMA_Init(&timhdma) == HAL_OK)
+                dma_ready_ = true;
+            else
+                return;
+        }
+        else
+        {
+            return;
+        }
+    }
     dma_ready_ = false;
     fillDMABuffer();
 
     // Just start the new DMA request - don't use
     // HAL_TIM_PWM_Start_DMA, it's overzealous and leads
     // to occasional LED blips due to repeated CCR enable
-    HAL_DMA_Start_IT(&timhdma,
-                     (uint32_t)dma_buffer_,
-                     (uint32_t) & (*timccr_),
-                     dma_buffer_size_);
+    if(HAL_DMA_Start_IT(&timhdma,
+                        (uint32_t)dma_buffer_,
+                        (uint32_t) & (*timccr_),
+                        dma_buffer_size_)
+       != HAL_OK)
+    {
+        dma_ready_ = true;
+    }
 }
 
 // -------

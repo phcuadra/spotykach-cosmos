@@ -3,6 +3,7 @@
 #include "common.h"
 #include "hw/hardware.h"
 #include "hw/cosmos.sdram.h"
+#include "hw/diag.h"
 #include "memory/settings.h"
 #include "memory/cosmos.storage.h"
 #include "cosmos/cosmos_core.h"
@@ -51,6 +52,7 @@ static void T5Callback(void*)
 {
     if (++leds_update_counter >= 4) {
         leds_update_counter = 0;
+        diag::tick_tim5();
         impl.ui().render_leds();
     }
 }
@@ -93,10 +95,15 @@ static void AudioCallback(AudioHandle::InputBuffer in,
 void AppImpl::Init()
 {
 #ifdef __ARM_ARCH
-    // Enable FPU Flush-to-Zero (FZ) and Default-NaN (DN) to eliminate denormal stalls in decaying tails
+    // Enable FPU Flush-to-Zero (FZ) and Default-NaN (DN) in both FPSCR (Thread mode)
+    // and FPU->FPDSCR (inherited automatically on Cortex-M7 exception entry into Audio ISR)
     __set_FPSCR(__get_FPSCR() | (1u << 24) | (1u << 25));
+    FPU->FPDSCR |= (1u << 24) | (1u << 25);
+    __DSB();
+    __ISB();
 #endif
     _hw.Init(kSampleRate, kAudioBlockSize);
+    diag::init();
 
     auto& pool = CosmosSDRAM::pool();
     CosmosCore::Params cp{};
@@ -112,7 +119,9 @@ void AppImpl::Init()
     _ui.init();
     _storage.init(_core.deck(DeckRef::A), _core.deck(DeckRef::B));
 
+#ifndef COSMOS_DIAG
     Log::StartLog(false);
+#endif
     StartT5Callback(T5Callback, 250);
     _hw.StartDAC(DACCallback);
 
@@ -132,9 +141,14 @@ void AppImpl::Loop()
         if (_hw.GetBootButtonHeldTime() >= 3000) {
             System::ResetToBootloader(System::BootloaderMode::DAISY_INFINITE_TIMEOUT);
         }
+#ifdef COSMOS_BENCH
+        diag::poll_bench(_core);
+#else
         _ui.process_midi();
         _ui.process();
         _storage.process();
+        diag::poll(_core);
+#endif
     }
 }
 
@@ -142,9 +156,60 @@ void AppImpl::ProcessAudio(AudioHandle::InputBuffer in,
                            AudioHandle::OutputBuffer out,
                            size_t size)
 {
+#ifdef COSMOS_DIAG
+    if (diag::should_yield_audio()) {
+        for (size_t i = 0; i < size; ++i) {
+            out[0][i] = 0.0f;
+            out[1][i] = 0.0f;
+        }
+        return;
+    }
+#ifdef COSMOS_BENCH
+    static float bench_in_l[kAudioBlockSize];
+    static float bench_in_r[kAudioBlockSize];
+    const size_t n = size <= kAudioBlockSize ? size : kAudioBlockSize;
+    diag::bench_fill_input(bench_in_l, bench_in_r, n);
+    const float* bench_ptrs[2] = { bench_in_l, bench_in_r };
+#endif
+    const uint32_t t0 = diag::now_cycles();
+    diag::reset_block_stage_acc();
+    diag::set_stage(1);
+    _hw.ProcessAnalogControls();
+#ifndef COSMOS_BENCH
+    _ui.read_cv();
+#endif
+    const uint32_t t1 = diag::now_cycles();
+    diag::set_stage(2);
+#ifdef COSMOS_BENCH
+    _core.process(bench_ptrs, out, n);
+#else
+    _core.process(in, out, size);
+#endif
+    const uint32_t t2 = diag::now_cycles();
+    diag::set_stage(0);
+#ifdef COSMOS_BENCH
+    // Keep physical audio outputs silent during automated worst-case stress benchmark (ear-safe!)
+    for (size_t i = 0; i < size; ++i) {
+        out[0][i] = 0.0f;
+        out[1][i] = 0.0f;
+    }
+#endif
+    diag::BlockProfile p {};
+    p.tot_cyc  = t2 - t0;
+    p.ctrl_cyc = t1 - t0;
+    p.cos_cyc  = diag::g_cur_cos_cyc;
+    p.reel_cyc = diag::g_cur_reel_cyc;
+    p.sm_a_cyc = diag::g_cur_sm_a_cyc;
+    p.sm_b_cyc = diag::g_cur_sm_b_cyc;
+    p.er_a_cyc = diag::g_cur_er_a_cyc;
+    p.er_b_cyc = diag::g_cur_er_b_cyc;
+    p.out_cyc  = diag::g_cur_out_cyc;
+    diag::record_audio_block(p);
+#else
     _hw.ProcessAnalogControls();
     _ui.read_cv();
     _core.process(in, out, size);
+#endif
 }
 
 void Application::Init() { impl.Init(); }

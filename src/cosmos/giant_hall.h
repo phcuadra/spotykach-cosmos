@@ -54,8 +54,10 @@ public:
     float decay() const { return _decay_norm; }
     float damping() const { return _damp_norm; }
     float mix() const { return _mix_norm; }
+    bool  is_awake() const { return _awake; }
 
     void process(StereoFrame& inout, const float gate);
+    void process_block(StereoFrame* inout, const float* gates, const size_t n);
 
 private:
     NOCOPY(GiantHall)

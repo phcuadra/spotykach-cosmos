@@ -57,7 +57,9 @@ void Hardware::Init(float sr, size_t blocksize)
     led_cfg.tim_periph  = TimerHandle::Config::Peripheral::TIM_3;
     led_cfg.tim_channel = infrasonic::Ws2812::Config::CH4;
     leds.Init(led_cfg);
-    leds.SetBrightnessLimit(1.f);
+    // Cap global WS2812 brightness (0.58^2.6 ~= 24% peak duty) so all 82 RGB LEDs stay safely
+    // inside a 500 mA USB power budget and never brown out the 5V rail on headphone hot-plug.
+    leds.SetBrightnessLimit(0.58f);
 
     // --- GPIO - gate/clk/etc ---
 
@@ -183,7 +185,7 @@ void Hardware::Init(float sr, size_t blocksize)
     midi_uart.Init(midi_uart_cfg);
     midi_uart.StartReceive();
 
-    #ifndef DEBUG
+    #if !defined(DEBUG) && !defined(COSMOS_DIAG)
     StartUsbMidi();
     #endif
 

@@ -32,6 +32,7 @@ public:
     float mix() const { return _mix_norm; }
 
     void process(float& inout_l, float& inout_r);
+    void process_block(const StereoFrame* src, StereoFrame* dst, const size_t n);
 
 private:
     NOCOPY(BbdChorus)

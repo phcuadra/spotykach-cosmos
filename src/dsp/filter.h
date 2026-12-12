@@ -1,8 +1,10 @@
 #pragma once
 
+#include <cstddef>
 #include "nocopy.h"
 #include "biquad.h"
 #include "xfade.h"
+#include "cosmos/stereo_frame.h"
 
 namespace spotykach {
 
@@ -26,6 +28,7 @@ public:
     void set_params(const float cutoff_norm, const float q_norm, const float mix_norm);
 
     void process(float& inout0, float& inout1);
+    void process_block(const StereoFrame* src, StereoFrame* dst, const size_t n);
 
 private:
     NOCOPY(Filter)

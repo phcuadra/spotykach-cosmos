@@ -7,7 +7,7 @@ A standalone alternative firmware for the [Synthux Academy Spotykach](https://sy
 - **Three Per-Deck Engine Modes on the Physical 3-Way `Mod A/B` Switch** (click-free 40 ms crossfades):
   - **Stereo Reel Mode (`Mod A/B` Up):** Full-stereo variable-window tape looper sharing **Line 1's stereo SDRAM buffer**—slice, scrub, retrigger, varispeed, reverse, overdub, and disintegrate the exact loop you built in Cosmos.
   - **Cosmos Mode (`Mod A/B` Center):** Each deck owns **2 stereo circular SDRAM lines** (4 stereo lines total, up to 20 s each @ 48 kHz / 32-bit float) running at incommensurate prime-second / golden-ratio lengths.
-  - **Smear Reverb Mode (`Mod A/B` Down):** Dedicated SOMA Cosmos–inspired **Giant Smearing Reverb**—4-stage stereo prime allpass input diffuser + 4-line stereo prime Hadamard FDN tank in SDRAM (up to 2.0 s/line) + per-line in-loop stereo allpass smear diffusers, true **tape-tank varispeed (`0.25×`–`2.0×` + V/Oct)**, **`Alt + Pitch` tank damping**, reverse smear, and **~350 ms Melt-In** handoff that pours your outgoing Cosmos or Reel audio straight into the Smear cloud while preserving Line 1 & Line 2 intact for instant return.
+  - **Smear Reverb Mode (`Mod A/B` Down):** Dedicated SOMA Cosmos–inspired **Giant Smearing Reverb**—quadratic `Pos`-gated 2-stage stereo prime allpass input diffuser + 4-line grand prime-second Hadamard FDN tank in SDRAM (up to 4.0 s/line) + per-line in-loop stereo prime allpass diffusers + **4 progressive golden/silver-ratio secondary stereo taps** that fade in over 5–14 s as notes dissolve into a cloud (ducking gently on fresh attacks), true **tape-tank varispeed (`0.25×`–`2.0×` + V/Oct)**, **`Alt + Pitch` tank damping**, reverse smear, and **~750 ms Melt-In** handoff that pours your outgoing Cosmos or Reel audio straight into the Smear cloud while preserving Line 1 & Line 2 intact for instant return.
 - **Live Input OR WAV Compositions**: Record live audio into circulating memory (`Play` in Cosmos & Smear / `Alt + Play` in Reel) or load separate stereo WAV files from the SD card onto Deck A and Deck B (`Hold Tap + Play` → `Play` loads Line 1 + seeds coprime Line 2, or bursts into the Smear tank in Smear Mode; in Cosmos Mode, `Rev` or `Alt + Play` loads a second distinct WAV directly into Line 2).
 - **Strictly Unitary `Blur` Matrix**: 2×2 Givens rotation per Cosmos deck, 4×4 unitary Givens-Hadamard mixing inside each Smear tank and across coupled Cosmos decks—norm-preserving at every knob angle so 100% feedback never blows up or dips.
 - **Chaotic Stereo `Drift` & Modulated Shimmer**: Asynchronous LFOs modulated by a deterministic logistic-map chaotic oscillator (pitch-pure stereo panorama & Phantom bleed modulation from 0–75% `Glow`, with subtle Lexicon-style micro-tap shimmer above 75% across Cosmos, Reel, and Smear).
@@ -29,7 +29,7 @@ A standalone alternative firmware for the [Synthux Academy Spotykach](https://sy
   - **Giant Hall** *(Ice Blue)* — 4-stage nested stereo allpass + 4-line prime Hadamard FDN diffusion reverb.
   - **Bipolar Filter** *(Purple LPF / Green HPF)* — Click-free resonant LPF/HPF sculpting filter with smooth 4 ms noon crossfade.
   - **BBD Stereo Chorus** *(Warm Rose/Coral)* — Dual-tap analog Bucket-Brigade Device stereo chorus with anti-phase + quadrature LFOs, depth-linked BBD anti-aliasing warmth LPF, subtle cross-feedback, and 0–100% Chorus-to-Vibrato mix.
-- **Click-Free Engine Hardening**: Immutable 5.3 ms SRAM snapshot crossfades on `Rev`, loop wraps, window jumps, retriggers, and length shrinks; 4 ms live crossfades on `Grit`, `Flux`, and coupling/route switches; 40 ms 3-way mode crossfades + 350 ms Smear Melt-In; and smooth mute-dwell SD WAV loading.
+- **Click-Free Engine Hardening**: Immutable 5.3 ms SRAM snapshot crossfades on `Rev`, loop wraps, window jumps, retriggers, and length shrinks; 4 ms live crossfades on `Grit`, `Flux`, and coupling/route switches; 40 ms 3-way mode crossfades + 750 ms Smear Melt-In; and smooth mute-dwell SD WAV loading.
 - **Live 32-LED Memory, Reel & Cloud Maps**: Real-time 32-LED rings composite tape/cloud energy, dark oxide craters with glowing rims, always-on shimmering oxide flaking sparks, mode-specific motion (dual comets in Cosmos; highlighted loop-window arc + slice ticks + white comet in Reel; Aqua/Ice diffused cloud + 4 soft orbital mist nodes in Smear), and Palimpsest reveal glow.
 
 ---
@@ -38,7 +38,7 @@ A standalone alternative firmware for the [Synthux Academy Spotykach](https://sy
 
 | Control | Stereo Reel (`Mod` Up) | Cosmos (`Mod` Center) | Smear Reverb (`Mod` Down) | Alt / FX Modifier |
 | :--- | :--- | :--- | :--- | :--- |
-| **`Mod A/B`** *(3-way)* | **Up** = Stereo Reel (shares Line 1, 40 ms xfade) | **Center** = Cosmos (2-line drifting memory) | **Down** = Giant Smear (350 ms Melt-In from Reel/Cosmos) | — |
+| **`Mod A/B`** *(3-way)* | **Up** = Stereo Reel (shares Line 1, 40 ms xfade) | **Center** = Cosmos (2-line drifting memory) | **Down** = Giant Smear (750 ms Melt-In from Reel/Cosmos) | — |
 | **`Mix`** *(knob)* | Loop Feedback / Sustain (0–100%) | Feedback / Sustain (0–100%) | Reverb Decay / Infinite Sustain (0–100%) | `Alt + Mix` = Dry/Wet Mix · `Grit + Mix` = HF Wear & Crackle · `Flux + Mix` = Flux Mix |
 | **`Size`** *(knob)* | **Loop Window Length** (40 ms → 100% tape) | Cluster Time Scale (preserves coprime ratio) | **Tank Size / Room Scale** (prime FDN lengths) | — |
 | **`Pos`** *(knob)* | **Loop Start Position** (0–100% of tape) | Blur (Unitary Cross-Feedback / Phantom Bleed) | **Smear / Diffusion** (Input + In-Loop Allpass & Hadamard Mix) | `Grit + Pos` = Dropout Patch Size · `Flux + Pos` = Hall Damp / Filter Q / **Chorus Depth** |
@@ -65,7 +65,7 @@ A standalone alternative firmware for the [Synthux Academy Spotykach](https://sy
 ### First 60 Seconds
 1. **Set levels:** Set analog **`In`** and **`Out`** knobs to taste. *(Decks start at 100% feedback sustain and 65% wet / 35% dry. Hold **`Alt`** and turn **`Mix A` / `Mix B`** fully clockwise for 100% wet with zero dry pass-through.)*
 2. **Record into drifting memory (Cosmos Mode — `Mod A` Center):** Tap **`Play A`** (LED turns **red**), play a chord or phrase, then tap **`Play A`** again (LED turns **amber**).
-3. **Melt into Giant Smear Reverb (`Mod A` Down):** Flip **`Mod A` Down** — your playing Cosmos loop smoothly **melts over ~350 ms** into the 4-line Smear tank and dissolves into an endless atmospheric cloud! Turn **`Pos A`** (*Smear*) up for deeper diffusion, hold **`Alt + Pitch A`** to darken or brighten the tank, pitch the whole cavern down (`Pitch A` CCW) or flip **`Rev A`** for Reverse Smear. Flip **`Mod A` Center** anytime and your original Line 1 & Line 2 loops are still waiting intact!
+3. **Melt into Giant Smear Reverb (`Mod A` Down):** Flip **`Mod A` Down** — your playing Cosmos loop smoothly **melts over ~750 ms** into the 4-line Smear tank and dissolves into an endless atmospheric cloud! Turn **`Pos A`** (*Smear*) up for deeper diffusion, hold **`Alt + Pitch A`** to darken or brighten the tank, pitch the whole cavern down (`Pitch A` CCW) or flip **`Rev A`** for Reverse Smear. Flip **`Mod A` Center** anytime and your original Line 1 & Line 2 loops are still waiting intact!
 4. **Slice it live in Stereo Reel Mode (`Mod A` Up):** Flip **`Mod A` Up** to crossfade onto Line 1's shared stereo buffer — turn **`Size A`** CCW for a tight loop slice, scrub **`Pos A`**, tap **`Seq A`** to retrigger rhythmically, or tap **`Alt + Play A`** to overdub inside the window.
 5. **Disintegrate & chorus/wash:** Hold or latch **`Grit A`** (`Alt + Grit A`) to carve oxide dropouts and watch flaking sparks + dark craters form on the ring; hold or latch **`Flux A`** (`Alt + Flux A`) and cycle **`Flux + Tap`** through **Giant Hall** *(Ice Blue)*, **Bipolar Filter** *(Purple/Green)*, and **BBD Stereo Chorus** *(Warm Rose/Coral)*.
 
@@ -85,7 +85,7 @@ A standalone alternative firmware for the [Synthux Academy Spotykach](https://sy
   - **Four Soft Orbital Mist Nodes:** Four wide, slow-drifting mist nodes orbit across the ring at the 4 prime tank line phases (reversing direction with **`Rev`**).
 
 ### Glossary
-- **Melt-In Entry (`Cosmos/Reel → Smear`):** Flipping `Mod` Down crossfades output over 40 ms while pouring ~350 ms of cosine-tapered outgoing Cosmos or Reel audio straight into the Smear diffuser (running Cosmos/Reel read-only so Line 1 & Line 2 SDRAM buffers remain completely untouched if you flip back!).
+- **Melt-In Entry (`Cosmos/Reel → Smear`):** Flipping `Mod` Down crossfades output over 40 ms while pouring ~750 ms of cosine-tapered outgoing Cosmos or Reel audio straight into the Smear diffuser (running Cosmos/Reel read-only so Line 1 & Line 2 SDRAM buffers remain completely untouched if you flip back!).
 - **Spatial-Modal Smear Disintegration (`Grit` in Smear Mode):** The 256-bin oxide health map is partitioned `4 × 64` across the 4 prime tank lines. In **Strata**, shorter resonant tank lines erode faster than longer lines, so bright early reflections crumble away first while deep slow resonances linger. In **Phantom Bleed**, Tank Lines 0–1 erode in the foreground while buried Tank Lines 2–3 stay pristine underground and bleed ghost washes back through `Blur × Drift`.
 - **BBD Stereo Chorus (`Flux + Tap` → Warm Rose/Coral):** On-chip SRAM 1024-frame analog Bucket-Brigade Device stereo chorus with anti-phase primary + quadrature secondary LFOs, depth-linked anti-aliasing warmth LPF (11 kHz → 4.8 kHz), and subtle cross-feedback (`Flux + Pitch` = Rate, `Flux + Pos` = Depth/Warmth, `Flux + Mix` = 0–100% Chorus-to-Vibrato).
 - **Stereo Reel Mode & Shared Buffer (`Mod A/B` Up):** Each deck's Stereo Reel engine reads and writes **Line 1's stereo SDRAM buffer** directly with a click-free 40 ms crossfade.
@@ -141,7 +141,7 @@ A standalone alternative firmware for the [Synthux Academy Spotykach](https://sy
 ```bash
 make test
 ```
-Runs the 28 ASan/UBSan stability, click-free crossfade, and DSP verification tests (`tests/test_cosmos.cpp`) and renders stereo demos (`build/demo_strata.wav`, `build/demo_phantom_bleed.wav`, `build/demo_palimpsest_reveal.wav`, `build/demo_smear_disintegrate.wav`).
+Runs the 30 ASan/UBSan stability, click-free crossfade, and DSP verification tests (`tests/test_cosmos.cpp`) and renders stereo demos (`build/demo_strata.wav`, `build/demo_phantom_bleed.wav`, `build/demo_palimpsest_reveal.wav`, `build/demo_smear_disintegrate.wav`). Use `make test-fast` for a quick non-sanitized run.
 
 ### 2. Build ARM Firmware Binary
 ```bash
@@ -149,7 +149,7 @@ git submodule update --init --recursive
 make -j8 libs
 make -j8
 ```
-Outputs `build/spotykach-cosmos.bin` and `build/spotykach-cosmos.elf`.
+Outputs `build/spotykach-cosmos.bin` and `build/spotykach-cosmos.elf`. *(Optional profiling builds: `make DIAG=1` for live USB-C DWT cycle telemetry, `make BENCH=1` for the 15-second automated worst-case hardware stress benchmark.)*
 
 ### 3. Flash to Spotykach
 1. Connect Spotykach via the rear main-board USB-C port.

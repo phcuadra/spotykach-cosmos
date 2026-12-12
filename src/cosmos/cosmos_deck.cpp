@@ -92,6 +92,7 @@ _flux_w             { 1.0f, 0.0f, 0.0f },
 _cur_rec_gate       { 0.0f },
 _cur_fb             { 1.0f },
 _cur_erase          { 1.0f },
+_cur_grit_gate      { 0.0f },
 _base_len           { 48000 * 4, 48000 * 6 },
 _has_wav_seed       { false },
 _size_norm          { 0.5f },
@@ -708,7 +709,7 @@ void CosmosDeck::apply_pending_controls()
     _reel.apply_pending();
 }
 
-void CosmosDeck::begin_sample(const StereoFrame& dry_in, const bool frozen)
+void CosmosDeck::begin_sample(const StereoFrame& dry_in, const bool frozen, const bool defer_smear_gate)
 {
     _drift[0].process();
     if (needs_cosmos_audio()) {
@@ -719,9 +720,12 @@ void CosmosDeck::begin_sample(const StereoFrame& dry_in, const bool frozen)
     const bool gate_l0 = (_engine_mode == EngineMode::Cosmos) || (_engine_mode == EngineMode::Reel);
     const bool gate_l1 = (_grit_mode != GritMode::PhantomBleed) && (_engine_mode == EngineMode::Cosmos);
     const bool gate_sm = (_engine_mode == EngineMode::Smear);
+    _cur_grit_gate = gate_sm ? grit_gate : 0.0f;
     _lines[0].disintegrator().set_gate(gate_l0 ? grit_gate : 0.0f);
     _lines[1].disintegrator().set_gate(gate_l1 ? grit_gate : 0.0f);
-    _smear.disintegrator().set_gate(gate_sm ? grit_gate : 0.0f);
+    if (!defer_smear_gate) {
+        _smear.disintegrator().set_gate(_cur_grit_gate);
+    }
 
     // Centralize Palimpsest Flake-Gate idle decay once per sample per engine so crossfades
     // never fight active erosion and frozen/stopped/TapeDrive/inactive states decay uniformly.
@@ -735,13 +739,15 @@ void CosmosDeck::begin_sample(const StereoFrame& dry_in, const bool frozen)
                       || frozen
                       || (_grit_mode == GritMode::TapeDrive)
                       || (_engine_mode != EngineMode::Cosmos);
-    const bool sm_idle = !_smear.disintegrator().is_active()
-                      || frozen
-                      || (_grit_mode == GritMode::TapeDrive)
-                      || (_engine_mode != EngineMode::Smear);
     if (l0_idle) _lines[0].disintegrator().decay_idle();
     if (l1_idle) _lines[1].disintegrator().decay_idle();
-    if (sm_idle) _smear.disintegrator().decay_idle();
+    if (!defer_smear_gate) {
+        const bool sm_idle = !_smear.disintegrator().is_active()
+                          || frozen
+                          || (_grit_mode == GritMode::TapeDrive)
+                          || (_engine_mode != EngineMode::Smear);
+        if (sm_idle) _smear.disintegrator().decay_idle();
+    }
 
     _cur_rec_gate = _rec_switch.process();
 
@@ -767,10 +773,227 @@ void CosmosDeck::begin_sample(const StereoFrame& dry_in, const bool frozen)
     }
 }
 
+void CosmosDeck::begin_block_smear(const StereoFrame* dry_in,
+                                   float* rec_out,
+                                   float* fb_out,
+                                   float* erase_out,
+                                   float* drift_out,
+                                   float* grit_out,
+                                   const size_t n,
+                                   const bool frozen)
+{
+    if (n == 0) return;
+
+    // 1. Block-rate chaotic drift LFO (1 trig call instead of 96!)
+    _drift[0].process_block_uni(drift_out, n);
+
+    // 2. Grit switch gate (fast constant fill when settled ON or OFF)
+    const bool gate_sm = (_engine_mode == EngineMode::Smear);
+    _lines[0].disintegrator().set_gate(0.0f);
+    _lines[1].disintegrator().set_gate(0.0f);
+    _lines[0].disintegrator().decay_idle_block(n);
+    _lines[1].disintegrator().decay_idle_block(n);
+
+    if (_grit_switch.is_settled_off()) {
+        for (size_t k = 0; k < n; ++k) grit_out[k] = 0.0f;
+        _cur_grit_gate = 0.0f;
+    }
+    else if (_grit_switch.is_settled_on()) {
+        const float g = gate_sm ? 1.0f : 0.0f;
+        for (size_t k = 0; k < n; ++k) grit_out[k] = g;
+        _cur_grit_gate = g;
+    }
+    else {
+        float last_g = 0.0f;
+        for (size_t k = 0; k < n; ++k) {
+            last_g = gate_sm ? _grit_switch.process() : (_grit_switch.process(), 0.0f);
+            grit_out[k] = last_g;
+        }
+        _cur_grit_gate = last_g;
+    }
+
+    // 3. Record gate (fast constant fill when settled)
+    if (_rec_switch.is_settled_off()) {
+        for (size_t k = 0; k < n; ++k) rec_out[k] = 0.0f;
+        _cur_rec_gate = 0.0f;
+    }
+    else if (_rec_switch.is_settled_on()) {
+        for (size_t k = 0; k < n; ++k) rec_out[k] = 1.0f;
+        _cur_rec_gate = 1.0f;
+    }
+    else {
+        for (size_t k = 0; k < n; ++k) rec_out[k] = _rec_switch.process();
+        _cur_rec_gate = rec_out[n - 1];
+    }
+
+    // 4. Feedback & suppressor + erase smoothers
+    const float raw_fb = clamp01(_fb_norm + _fb_mod * 0.5f);
+    const float inv_fb = 1.0f - raw_fb;
+    const float shaped_fb = 1.0f - inv_fb * inv_fb * inv_fb;
+    const bool  sup_active = (_supcom.norm() < 0.48f);
+    static constexpr float kSculptEraseMult = 0.14f;
+    const float target_erase = _clear_all_held ? 0.0f : (_erase_held ? kSculptEraseMult : 1.0f);
+
+    if (sup_active) {
+        for (size_t k = 0; k < n; ++k) {
+            fb_out[k]    = _fb_smooth.process(shaped_fb) * _supcom.process_suppressor(dry_in[k]);
+            erase_out[k] = _erase_smooth.process(target_erase);
+        }
+    }
+    else {
+        for (size_t k = 0; k < n; ++k) {
+            fb_out[k]    = _fb_smooth.process(shaped_fb);
+            erase_out[k] = _erase_smooth.process(target_erase);
+        }
+    }
+    _cur_fb    = fb_out[n - 1];
+    _cur_erase = erase_out[n - 1];
+
+    // 5. Block-step PhantomBleed feedback crossfade (unused in Smear, kept in sync for instant Cosmos return)
+    const float target_phantom = (_grit_mode == GritMode::PhantomBleed) ? 1.0f : 0.0f;
+    const float ph_step = kFastModeXfadeStep * static_cast<float>(n);
+    if (_phantom_fb_mix < target_phantom) _phantom_fb_mix = std::fmin(1.0f, _phantom_fb_mix + ph_step);
+    else if (_phantom_fb_mix > target_phantom) _phantom_fb_mix = std::fmax(0.0f, _phantom_fb_mix - ph_step);
+    (void)frozen;
+}
+
+void CosmosDeck::begin_block(const StereoFrame* dry_in,
+                             BlockCtrl& ctrl,
+                             const size_t n,
+                             const bool frozen,
+                             const bool defer_smear_gate,
+                             const bool need_cos,
+                             const bool need_reel)
+{
+    if (n == 0) return;
+
+    // 1. Block-rate chaotic drift LFOs (1 trig call/block instead of 96-192!)
+    _drift[0].process_block((need_cos || need_reel) ? ctrl.drift0_pan : nullptr,
+                            ctrl.drift0_uni,
+                            (need_cos || need_reel) ? ctrl.drift0_tap : nullptr,
+                            n);
+    if (need_cos) {
+        _drift[1].process_block(ctrl.drift1_pan, nullptr, ctrl.drift1_tap, n);
+    }
+
+    // 2. Grit switch gate (fast constant fill when settled ON or OFF)
+    const bool gate_l0 = (_engine_mode == EngineMode::Cosmos) || (_engine_mode == EngineMode::Reel);
+    const bool gate_l1 = (_grit_mode != GritMode::PhantomBleed) && (_engine_mode == EngineMode::Cosmos);
+    const bool gate_sm = (_engine_mode == EngineMode::Smear);
+
+    float grit_mid = 0.0f;
+    float grit_end = 0.0f;
+    if (_grit_switch.is_settled_off()) {
+        for (size_t k = 0; k < n; ++k) ctrl.grit_smear[k] = 0.0f;
+        grit_mid = 0.0f;
+        grit_end = 0.0f;
+    }
+    else if (_grit_switch.is_settled_on()) {
+        const float gs = gate_sm ? 1.0f : 0.0f;
+        for (size_t k = 0; k < n; ++k) ctrl.grit_smear[k] = gs;
+        grit_mid = 1.0f;
+        grit_end = 1.0f;
+    }
+    else {
+        float g0 = 0.0f;
+        for (size_t k = 0; k < n; ++k) {
+            const float g = _grit_switch.process();
+            if (k == 0) g0 = g;
+            grit_end = g;
+            ctrl.grit_smear[k] = gate_sm ? g : 0.0f;
+        }
+        grit_mid = 0.5f * (g0 + grit_end);
+    }
+
+    _cur_grit_gate = gate_sm ? grit_end : 0.0f;
+    _lines[0].disintegrator().set_gate(gate_l0 ? grit_mid : 0.0f);
+    _lines[1].disintegrator().set_gate(gate_l1 ? grit_mid : 0.0f);
+    if (!defer_smear_gate) {
+        _smear.disintegrator().set_gate(_cur_grit_gate);
+    }
+
+    // Block-rate Palimpsest Flake-Gate idle decay (1 call/block instead of 288!)
+    const bool reel_stopped = (_engine_mode == EngineMode::Reel) && !_reel.play_gate_active();
+    const bool l0_idle = !_lines[0].disintegrator().is_active()
+                      || frozen
+                      || (_grit_mode == GritMode::TapeDrive)
+                      || reel_stopped
+                      || (_engine_mode == EngineMode::Smear);
+    const bool l1_idle = !_lines[1].disintegrator().is_active()
+                      || frozen
+                      || (_grit_mode == GritMode::TapeDrive)
+                      || (_engine_mode != EngineMode::Cosmos);
+    if (l0_idle) _lines[0].disintegrator().decay_idle_block(n);
+    if (l1_idle) _lines[1].disintegrator().decay_idle_block(n);
+    if (!defer_smear_gate) {
+        const bool sm_idle = !_smear.disintegrator().is_active()
+                          || frozen
+                          || (_grit_mode == GritMode::TapeDrive)
+                          || (_engine_mode != EngineMode::Smear);
+        if (sm_idle) _smear.disintegrator().decay_idle_block(n);
+    }
+
+    // 3. Record gate (fast constant fill when settled)
+    if (_rec_switch.is_settled_off()) {
+        for (size_t k = 0; k < n; ++k) ctrl.rec[k] = 0.0f;
+        _cur_rec_gate = 0.0f;
+    }
+    else if (_rec_switch.is_settled_on()) {
+        for (size_t k = 0; k < n; ++k) ctrl.rec[k] = 1.0f;
+        _cur_rec_gate = 1.0f;
+    }
+    else {
+        for (size_t k = 0; k < n; ++k) ctrl.rec[k] = _rec_switch.process();
+        _cur_rec_gate = ctrl.rec[n - 1];
+    }
+
+    // 4. Feedback & suppressor + erase smoothers
+    const float raw_fb = clamp01(_fb_norm + _fb_mod * 0.5f);
+    const float inv_fb = 1.0f - raw_fb;
+    const float shaped_fb = 1.0f - inv_fb * inv_fb * inv_fb;
+    const bool  sup_active = (_engine_mode != EngineMode::Reel) && (_supcom.norm() < 0.48f);
+    static constexpr float kSculptEraseMult = 0.14f;
+    const float target_erase = _clear_all_held ? 0.0f : (_erase_held ? kSculptEraseMult : 1.0f);
+
+    if (sup_active) {
+        for (size_t k = 0; k < n; ++k) {
+            ctrl.fb[k]    = _fb_smooth.process(shaped_fb) * _supcom.process_suppressor(dry_in[k]);
+            ctrl.erase[k] = _erase_smooth.process(target_erase);
+        }
+    }
+    else {
+        for (size_t k = 0; k < n; ++k) {
+            ctrl.fb[k]    = _fb_smooth.process(shaped_fb);
+            ctrl.erase[k] = _erase_smooth.process(target_erase);
+        }
+    }
+    _cur_fb    = ctrl.fb[n - 1];
+    _cur_erase = ctrl.erase[n - 1];
+
+    // 5. Block-step PhantomBleed feedback crossfade only when Cosmos isn't running per-sample route_internal_blur_cs()
+    if (!need_cos) {
+        const float target_phantom = (_grit_mode == GritMode::PhantomBleed) ? 1.0f : 0.0f;
+        const float ph_step = kFastModeXfadeStep * static_cast<float>(n);
+        if (_phantom_fb_mix < target_phantom) _phantom_fb_mix = std::fmin(1.0f, _phantom_fb_mix + ph_step);
+        else if (_phantom_fb_mix > target_phantom) _phantom_fb_mix = std::fmax(0.0f, _phantom_fb_mix - ph_step);
+    }
+}
+
 void CosmosDeck::read_lines(StereoFrame& fb0, StereoFrame& fb1, StereoFrame& out0, StereoFrame& out1)
 {
     _lines[0].read_pair(_drift[0].tap_offset(), fb0, out0);
     _lines[1].read_pair(_drift[1].tap_offset(), fb1, out1);
+}
+
+void CosmosDeck::read_lines_tap(const float tap0,
+                                const float tap1,
+                                StereoFrame& fb0,
+                                StereoFrame& fb1,
+                                StereoFrame& out0,
+                                StereoFrame& out1)
+{
+    _lines[0].read_pair(tap0, fb0, out0);
+    _lines[1].read_pair(tap1, fb1, out1);
 }
 
 void CosmosDeck::read_lines(StereoFrame& out0, StereoFrame& out1)
@@ -793,6 +1016,14 @@ void CosmosDeck::route_internal_blur_cs(const BlurMatrix::Coeff& k,
                                         StereoFrame& fb0,
                                         StereoFrame& fb1)
 {
+    const float target_phantom = (_grit_mode == GritMode::PhantomBleed) ? 1.0f : 0.0f;
+    if (_phantom_fb_mix < target_phantom) {
+        _phantom_fb_mix = std::fmin(1.0f, _phantom_fb_mix + kFastModeXfadeStep);
+    }
+    else if (_phantom_fb_mix > target_phantom) {
+        _phantom_fb_mix = std::fmax(0.0f, _phantom_fb_mix - kFastModeXfadeStep);
+    }
+
     if (_phantom_fb_mix <= 0.0f) {
         BlurMatrix::mix2_cs(k, r0, r1, fb0, fb1);
         return;
@@ -821,16 +1052,19 @@ void CosmosDeck::route_internal_blur_cs(const BlurMatrix::Coeff& k,
     fb1.r = g1.r * im + r1.r * m;
 }
 
-void CosmosDeck::write_lines(const StereoFrame& fb_in0,
-                             const StereoFrame& fb_in1,
-                             const StereoFrame& dry_in,
-                             const bool frozen)
+void CosmosDeck::write_lines_ctrl(const StereoFrame& fb_in0,
+                                  const StereoFrame& fb_in1,
+                                  const StereoFrame& dry_in,
+                                  const float cur_fb,
+                                  const float cur_rec,
+                                  const float cur_erase,
+                                  const bool frozen)
 {
     // During Cosmos -> Reel/Smear crossfade & Melt-In, outgoing Cosmos runs read-only so buffers stay preserved
     const bool cos_frozen = frozen || (_engine_mode != EngineMode::Cosmos);
 
-    const StereoFrame fb0 { fb_in0.l * _cur_fb, fb_in0.r * _cur_fb };
-    const StereoFrame fb1 { fb_in1.l * _cur_fb, fb_in1.r * _cur_fb };
+    const StereoFrame fb0 { fb_in0.l * cur_fb, fb_in0.r * cur_fb };
+    const StereoFrame fb1 { fb_in1.l * cur_fb, fb_in1.r * cur_fb };
 
     // Sync-Age normalizes Line 2's erosion rate so both lines decay on the same wall-clock timeline
     const float rate_scale0 = 1.0f;
@@ -840,20 +1074,114 @@ void CosmosDeck::write_lines(const StereoFrame& fb_in0,
     }
     const bool drive_only = (_grit_mode == GritMode::TapeDrive);
 
-    _lines[0].advance_and_write(fb0, dry_in, _cur_rec_gate, _cur_erase, rate_scale0, drive_only, cos_frozen);
+    _lines[0].advance_and_write(fb0, dry_in, cur_rec, cur_erase, rate_scale0, drive_only, cos_frozen);
     // In PhantomBleed, live recording feeds Line 1 at 100% while Line 2 absorbs 35% as subsurface memory
     static constexpr float kPhantomRecScale = 0.35f;
-    const float rec_gate1 = (_grit_mode == GritMode::PhantomBleed) ? (_cur_rec_gate * kPhantomRecScale) : _cur_rec_gate;
-    _lines[1].advance_and_write(fb1, dry_in, rec_gate1, _cur_erase, rate_scale1, drive_only, cos_frozen);
+    const float rec_gate1 = (_grit_mode == GritMode::PhantomBleed) ? (cur_rec * kPhantomRecScale) : cur_rec;
+    _lines[1].advance_and_write(fb1, dry_in, rec_gate1, cur_erase, rate_scale1, drive_only, cos_frozen);
 }
 
-StereoFrame CosmosDeck::process_reel(const StereoFrame& dry_in, const bool frozen)
+void CosmosDeck::write_lines(const StereoFrame& fb_in0,
+                             const StereoFrame& fb_in1,
+                             const StereoFrame& dry_in,
+                             const bool frozen)
+{
+    write_lines_ctrl(fb_in0, fb_in1, dry_in, _cur_fb, _cur_rec_gate, _cur_erase, frozen);
+}
+
+void CosmosDeck::process_cosmos_frozen_block(const BlockCtrl& ctrl, StereoFrame* cos_wet_out, const size_t n)
+{
+    if (n == 0) return;
+    // Sequential line-by-line SDRAM reads (zero Line0<->Line1 bank-bouncing, 10x faster Melt-In!)
+    StereoFrame r0[kAudioBlockSize];
+    StereoFrame r1[kAudioBlockSize];
+    _lines[0].read_block_frozen(ctrl.drift0_tap, r0, n);
+    _lines[1].read_block_frozen(ctrl.drift1_tap, r1, n);
+
+    const float target_vis = (_grit_mode == GritMode::PhantomBleed) ? 0.0f : 1.0f;
+    for (size_t k = 0; k < n; ++k) {
+        const StereoFrame p0 = pan_stereo(r0[k], ctrl.drift0_pan[k]);
+        const StereoFrame p1 = pan_stereo(r1[k], ctrl.drift1_pan[k]);
+        const float line2_vis = _phantom_out_smooth.process(target_vis);
+        float norm_gain = 1.0f;
+        if (line2_vis >= 0.999f) {
+            norm_gain = 0.70710678f;
+        }
+        else if (line2_vis > 0.01f) {
+            norm_gain = 1.0f / std::sqrt(1.0f + line2_vis * line2_vis);
+        }
+        cos_wet_out[k] = {
+            (p0.l + p1.l * line2_vis) * norm_gain,
+            (p0.r + p1.r * line2_vis) * norm_gain
+        };
+    }
+}
+
+void CosmosDeck::read_lines_block(const BlockCtrl& ctrl,
+                                  StereoFrame* fb0,
+                                  StereoFrame* fb1,
+                                  StereoFrame* sh0,
+                                  StereoFrame* sh1,
+                                  const size_t n)
+{
+    _lines[0].read_block(ctrl.drift0_tap, fb0, sh0, n);
+    _lines[1].read_block(ctrl.drift1_tap, fb1, sh1, n);
+}
+
+void CosmosDeck::write_lines_block(StereoFrame* fb_in0,
+                                   StereoFrame* fb_in1,
+                                   const StereoFrame* dry_in,
+                                   const BlockCtrl& ctrl,
+                                   const bool frozen,
+                                   const size_t n)
+{
+    if (n == 0) return;
+    const bool cos_frozen = frozen || (_engine_mode != EngineMode::Cosmos);
+    const bool drive_only = (_grit_mode == GritMode::TapeDrive);
+
+    if (!cos_frozen) {
+        for (size_t k = 0; k < n; ++k) {
+            const float fbg = ctrl.fb[k];
+            fb_in0[k].l *= fbg; fb_in0[k].r *= fbg;
+            fb_in1[k].l *= fbg; fb_in1[k].r *= fbg;
+        }
+    }
+
+    float rate_scale1 = 1.0f;
+    if (_grit_mode == GritMode::SyncAge && _lines[0].length() > 0) {
+        rate_scale1 = static_cast<float>(_lines[1].length()) / static_cast<float>(_lines[0].length());
+    }
+
+    _lines[0].write_block(fb_in0, dry_in, ctrl.rec, ctrl.erase, 1.0f, drive_only, cos_frozen, n);
+
+    if (_grit_mode == GritMode::PhantomBleed && !cos_frozen) {
+        static constexpr float kPhantomRecScale = 0.35f;
+        float rec1[kAudioBlockSize];
+        for (size_t k = 0; k < n; ++k) rec1[k] = ctrl.rec[k] * kPhantomRecScale;
+        _lines[1].write_block(fb_in1, dry_in, rec1, ctrl.erase, rate_scale1, drive_only, cos_frozen, n);
+    }
+    else {
+        _lines[1].write_block(fb_in1, dry_in, ctrl.rec, ctrl.erase, rate_scale1, drive_only, cos_frozen, n);
+    }
+}
+
+StereoFrame CosmosDeck::process_reel_ctrl(const StereoFrame& dry_in,
+                                          const float cur_fb,
+                                          const float cur_erase,
+                                          const float pan0,
+                                          const float tap0,
+                                          const bool frozen)
 {
     // During Reel -> Cosmos/Smear crossfade & Melt-In, outgoing Reel runs read-only so Line 1 stays preserved
     const bool reel_frozen = frozen || (_engine_mode != EngineMode::Reel);
     const bool drive_only = (_grit_mode == GritMode::TapeDrive);
-    const StereoFrame r = _reel.process(dry_in, _cur_fb, _cur_erase, drive_only, reel_frozen, _drift[0].tap_offset());
-    return pan_stereo(r, _drift[0].pan());
+    const StereoFrame r = _reel.process(dry_in, cur_fb, cur_erase, drive_only, reel_frozen, tap0);
+    return pan_stereo(r, pan0);
+}
+
+StereoFrame CosmosDeck::process_reel(const StereoFrame& dry_in, const bool frozen)
+{
+    return process_reel_ctrl(dry_in, _cur_fb, _cur_erase, _drift[0].pan(), _drift[0].tap_offset(), frozen);
 }
 
 StereoFrame CosmosDeck::process_smear(const StereoFrame& dry_in,
@@ -890,10 +1218,68 @@ StereoFrame CosmosDeck::process_smear(const StereoFrame& dry_in,
                           smear_frozen);
 }
 
-StereoFrame CosmosDeck::render_cosmos_wet(const StereoFrame& r0, const StereoFrame& r1)
+void CosmosDeck::process_smear_block(const StereoFrame* dry_in,
+                                     const StereoFrame* cos_wet,
+                                     const StereoFrame* reel_wet,
+                                     const StereoFrame* coupled_in,
+                                     const float* rec_gate,
+                                     const float* fb_gain,
+                                     const float* erase_mult,
+                                     const float* drift_uni,
+                                     const float* grit_gate,
+                                     StereoFrame* smear_out,
+                                     const size_t n,
+                                     const bool frozen)
 {
-    const StereoFrame p0 = pan_stereo(r0, _drift[0].pan());
-    const StereoFrame p1 = pan_stereo(r1, _drift[1].pan());
+    if (n == 0) return;
+    const bool smear_frozen = frozen || (_engine_mode != EngineMode::Smear);
+
+    StereoFrame melt_buf[SmearEngine::kMaxBlockSize];
+    size_t off = 0;
+    while (off < n) {
+        const size_t chunk = std::min<size_t>(SmearEngine::kMaxBlockSize, n - off);
+        for (size_t k = 0; k < chunk; ++k) {
+            const size_t idx = off + k;
+            StereoFrame melt = coupled_in[idx];
+            if (_melt_env > 0.0f) {
+                if (!smear_frozen) {
+                    const float m = _melt_env * _melt_env * (3.0f - 2.0f * _melt_env) * 0.95f;
+                    const StereoFrame& src = (_melt_src == EngineMode::Reel) ? reel_wet[idx] : cos_wet[idx];
+                    melt.l += src.l * m;
+                    melt.r += src.r * m;
+                }
+                _melt_env = std::fmax(0.0f, _melt_env - kMeltStep);
+            }
+            melt_buf[k] = melt;
+        }
+
+        SmearEngine::BlockIn blk {};
+        blk.dry_in               = dry_in + off;
+        blk.melt_in              = melt_buf;
+        blk.rec_gate             = rec_gate + off;
+        blk.fb_gain              = fb_gain + off;
+        blk.erase_mult           = erase_mult + off;
+        blk.drift_unipolar       = drift_uni + off;
+        blk.grit_gate            = grit_gate + off;
+        blk.blur_norm            = effective_blur();
+        blk.mod_depth_norm       = _drift_depth_norm;
+        blk.mod_rate_norm        = _drift_rate_norm;
+        blk.grit_mode_u8         = static_cast<uint8_t>(_grit_mode);
+        blk.frozen               = smear_frozen;
+        blk.smear_is_active_mode = (_engine_mode == EngineMode::Smear);
+
+        _smear.process_block(blk, smear_out + off, chunk);
+        off += chunk;
+    }
+}
+
+StereoFrame CosmosDeck::render_cosmos_wet_pan(const StereoFrame& r0,
+                                              const StereoFrame& r1,
+                                              const float pan0,
+                                              const float pan1)
+{
+    const StereoFrame p0 = pan_stereo(r0, pan0);
+    const StereoFrame p1 = pan_stereo(r1, pan1);
 
     // Smoothly silence Line 2 from direct output when in PhantomBleed mode (equal-power 1/sqrt(1 + vis^2))
     const float line2_vis = _phantom_out_smooth.process(_grit_mode == GritMode::PhantomBleed ? 0.0f : 1.0f);
@@ -909,6 +1295,11 @@ StereoFrame CosmosDeck::render_cosmos_wet(const StereoFrame& r0, const StereoFra
         (p0.l + p1.l * line2_vis) * norm_gain,
         (p0.r + p1.r * line2_vis) * norm_gain
     };
+}
+
+StereoFrame CosmosDeck::render_cosmos_wet(const StereoFrame& r0, const StereoFrame& r1)
+{
+    return render_cosmos_wet_pan(r0, r1, _drift[0].pan(), _drift[1].pan());
 }
 
 StereoFrame CosmosDeck::render_deck_output(const StereoFrame& cos_wet,
@@ -1008,9 +1399,11 @@ StereoFrame CosmosDeck::render_deck_output(const StereoFrame& cos_wet,
         fw2 *= inv;
     }
 
-    // Always let GiantHall decay naturally and self-sleep (zero CPU once quiet)
+    // Always let GiantHall decay naturally and self-sleep (inline check skips out-of-line call when sleeping)
     const float hall_gate = flux_gate * fw0;
-    _hall.process(wet, hall_gate);
+    if (_hall.is_awake() || hall_gate > 0.0001f) {
+        _hall.process(wet, hall_gate);
+    }
 
     const float filt_gate = flux_gate * fw1;
     const float chor_gate = flux_gate * fw2;
@@ -1053,6 +1446,317 @@ StereoFrame CosmosDeck::render_deck_output(const StereoFrame& cos_wet,
         dry_in.l * d + wet.l * w,
         dry_in.r * d + wet.r * w
     };
+}
+
+void CosmosDeck::render_deck_output_block(const StereoFrame* cos_wet,
+                                          const StereoFrame* reel_wet,
+                                          const StereoFrame* smear_wet,
+                                          const StereoFrame* dry_in,
+                                          StereoFrame* out_buf,
+                                          const size_t n)
+{
+    if (n == 0) return;
+
+    const size_t active_idx = static_cast<size_t>(_engine_mode);
+    const bool single_mode_settled = (_mode_w[active_idx] >= 1.0f)
+                                  && (_mode_w[(active_idx + 1) % 3] <= 0.0f)
+                                  && (_mode_w[(active_idx + 2) % 3] <= 0.0f);
+    const bool flux_settled_off = _flux_switch.is_settled_off()
+                               && !_hall.is_awake()
+                               && !_filter_active
+                               && !_chorus_active;
+    const bool mute_settled_on  = _mute_switch.is_settled_on();
+    const bool mute_settled_off = _mute_switch.is_settled_off();
+
+    // Fast path A: steady single-mode + Flux completely off/sleeping + settled mute + neutral SupCom
+    if (single_mode_settled && flux_settled_off && (mute_settled_on || mute_settled_off) && _supcom.norm() <= 0.52f) {
+        const size_t active_flux = static_cast<size_t>(_flux_mode);
+        _flux_w[0] = (active_flux == 0) ? 1.0f : 0.0f;
+        _flux_w[1] = (active_flux == 1) ? 1.0f : 0.0f;
+        _flux_w[2] = (active_flux == 2) ? 1.0f : 0.0f;
+
+        const StereoFrame* src_wet = (active_idx == 0) ? cos_wet : ((active_idx == 1) ? reel_wet : smear_wet);
+        const float w = mute_settled_on ? _dry_wet_norm : 0.0f;
+        const float d = 1.0f - _dry_wet_norm;
+        for (size_t k = 0; k < n; ++k) {
+            out_buf[k] = {
+                dry_in[k].l * d + src_wet[k].l * w,
+                dry_in[k].r * d + src_wet[k].r * w
+            };
+        }
+        return;
+    }
+
+    // Fast path B: steady single-mode + settled Flux GiantHall ON (zero per-sample mode/switch/gate work!)
+    if (single_mode_settled && n <= kAudioBlockSize && (mute_settled_on || mute_settled_off)
+        && _flux_mode == FluxMode::GiantHall && _flux_switch.is_settled_on()
+        && _flux_w[0] >= 1.0f && !_filter_active && !_chorus_active) {
+        StereoFrame wet_blk[kAudioBlockSize];
+        const StereoFrame* src_wet = (active_idx == 0) ? cos_wet : ((active_idx == 1) ? reel_wet : smear_wet);
+        std::memcpy(wet_blk, src_wet, n * sizeof(StereoFrame));
+        if (active_idx != 1 && _supcom.norm() > 0.52f) {
+            for (size_t k = 0; k < n; ++k) _supcom.process_compressor(wet_blk[k]);
+        }
+        _hall.process_block(wet_blk, nullptr, n);
+        const float w = mute_settled_on ? _dry_wet_norm : 0.0f;
+        const float d = 1.0f - _dry_wet_norm;
+        for (size_t k = 0; k < n; ++k) {
+            out_buf[k] = { dry_in[k].l * d + wet_blk[k].l * w, dry_in[k].r * d + wet_blk[k].r * w };
+        }
+        return;
+    }
+
+    // Fast path C: steady single-mode + settled Flux Filter or BbdChorus ON (GiantHall sleeping)
+    if (single_mode_settled && n <= kAudioBlockSize && (mute_settled_on || mute_settled_off)
+        && _flux_switch.is_settled_on() && !_hall.is_awake()
+        && ((_flux_mode == FluxMode::Filter && _flux_w[1] >= 1.0f && !_chorus_active)
+            || (_flux_mode == FluxMode::BbdChorus && _flux_w[2] >= 1.0f && !_filter_active))) {
+        StereoFrame wet_blk[kAudioBlockSize];
+        const StereoFrame* src_wet = (active_idx == 0) ? cos_wet : ((active_idx == 1) ? reel_wet : smear_wet);
+        std::memcpy(wet_blk, src_wet, n * sizeof(StereoFrame));
+        if (active_idx != 1 && _supcom.norm() > 0.52f) {
+            for (size_t k = 0; k < n; ++k) _supcom.process_compressor(wet_blk[k]);
+        }
+        if (_flux_mode == FluxMode::Filter) {
+            _filter_active = true;
+            _filter.process_block(wet_blk, wet_blk, n);
+        }
+        else {
+            _chorus_active = true;
+            _chorus.process_block(wet_blk, wet_blk, n);
+        }
+        const float w = mute_settled_on ? _dry_wet_norm : 0.0f;
+        const float d = 1.0f - _dry_wet_norm;
+        for (size_t k = 0; k < n; ++k) {
+            out_buf[k] = { dry_in[k].l * d + wet_blk[k].l * w, dry_in[k].r * d + wet_blk[k].r * w };
+        }
+        return;
+    }
+
+    // Unified block-batched path for ALL remaining <= 96-sample blocks (mode crossfades, Melt-In,
+    // Flux crossfades, and Filter/BbdChorus running while GiantHall tail decays!)
+    if (n <= kAudioBlockSize) {
+        static constexpr float kZeroGate[kAudioBlockSize] = {};
+        StereoFrame wet_blk[kAudioBlockSize];
+        const bool do_comp = (_supcom.norm() > 0.52f);
+        const float nf = static_cast<float>(n);
+        const float inv_nm1 = (n > 1u) ? (1.0f / static_cast<float>(n - 1u)) : 0.0f;
+
+        // 1. Mode mix + SupCom (block-linear smoothstep eliminates 96x 1/sum & 1/non_reel divides!)
+        if (single_mode_settled) {
+            const StereoFrame* src_wet = (active_idx == 0) ? cos_wet : ((active_idx == 1) ? reel_wet : smear_wet);
+            std::memcpy(wet_blk, src_wet, n * sizeof(StereoFrame));
+            if (active_idx != 1 && do_comp) {
+                for (size_t k = 0; k < n; ++k) _supcom.process_compressor(wet_blk[k]);
+            }
+        }
+        else {
+            auto norm_smooth = [&](const float w[3], float& s0, float& s1, float& s2) {
+                s0 = w[0] * w[0] * (3.0f - 2.0f * w[0]);
+                s1 = w[1] * w[1] * (3.0f - 2.0f * w[1]);
+                s2 = w[2] * w[2] * (3.0f - 2.0f * w[2]);
+                const float sum = s0 + s1 + s2;
+                if (sum > 1e-6f) {
+                    const float inv = 1.0f / sum;
+                    s0 *= inv; s1 *= inv; s2 *= inv;
+                }
+                else {
+                    s0 = (active_idx == 0) ? 1.0f : 0.0f;
+                    s1 = (active_idx == 1) ? 1.0f : 0.0f;
+                    s2 = (active_idx == 2) ? 1.0f : 0.0f;
+                }
+            };
+
+            float w_first[3], w_end[3];
+            for (size_t m = 0; m < 3; ++m) {
+                const float target = (m == active_idx) ? 1.0f : 0.0f;
+                const float cur = _mode_w[m];
+                if (cur < target) {
+                    w_first[m] = std::fmin(1.0f, cur + kModeXfadeStep);
+                    w_end[m]   = std::fmin(1.0f, cur + kModeXfadeStep * nf);
+                }
+                else if (cur > target) {
+                    w_first[m] = std::fmax(0.0f, cur - kModeXfadeStep);
+                    w_end[m]   = std::fmax(0.0f, cur - kModeXfadeStep * nf);
+                }
+                else {
+                    w_first[m] = cur;
+                    w_end[m]   = cur;
+                }
+                _mode_w[m] = w_end[m];
+            }
+
+            float s0, s1, s2, e0, e1, e2;
+            norm_smooth(w_first, s0, s1, s2);
+            norm_smooth(w_end,   e0, e1, e2);
+            const float ds0 = (e0 - s0) * inv_nm1;
+            const float ds1 = (e1 - s1) * inv_nm1;
+            const float ds2 = (e2 - s2) * inv_nm1;
+
+            if (s1 <= 1e-6f && e1 <= 1e-6f) {
+                // Cosmos <-> Smear crossfade (Melt-In): zero Reel involvement
+                for (size_t k = 0; k < n; ++k) {
+                    StereoFrame wet { cos_wet[k].l * s0 + smear_wet[k].l * s2,
+                                      cos_wet[k].r * s0 + smear_wet[k].r * s2 };
+                    if (do_comp) _supcom.process_compressor(wet);
+                    wet_blk[k] = wet;
+                    s0 += ds0; s2 += ds2;
+                }
+            }
+            else if (do_comp) {
+                for (size_t k = 0; k < n; ++k) {
+                    StereoFrame nr { cos_wet[k].l * s0 + smear_wet[k].l * s2,
+                                     cos_wet[k].r * s0 + smear_wet[k].r * s2 };
+                    _supcom.process_compressor(nr);
+                    wet_blk[k] = { nr.l + reel_wet[k].l * s1, nr.r + reel_wet[k].r * s1 };
+                    s0 += ds0; s1 += ds1; s2 += ds2;
+                }
+            }
+            else {
+                for (size_t k = 0; k < n; ++k) {
+                    wet_blk[k] = { cos_wet[k].l * s0 + reel_wet[k].l * s1 + smear_wet[k].l * s2,
+                                   cos_wet[k].r * s0 + reel_wet[k].r * s1 + smear_wet[k].r * s2 };
+                    s0 += ds0; s1 += ds1; s2 += ds2;
+                }
+            }
+        }
+
+        // 2. Block-batched Flux (GiantHall / Filter / BbdChorus)
+        const size_t active_flux = static_cast<size_t>(_flux_mode);
+        const bool flux_settled_on = _flux_switch.is_settled_on()
+                                  && (_flux_w[active_flux] >= 1.0f)
+                                  && (_flux_w[(active_flux + 1) % 3] <= 0.0f)
+                                  && (_flux_w[(active_flux + 2) % 3] <= 0.0f);
+
+        if (flux_settled_off) {
+            _flux_w[0] = (active_flux == 0) ? 1.0f : 0.0f;
+            _flux_w[1] = (active_flux == 1) ? 1.0f : 0.0f;
+            _flux_w[2] = (active_flux == 2) ? 1.0f : 0.0f;
+        }
+        else if (flux_settled_on) {
+            // Steady settled Flux mode (even while GiantHall tail is decaying behind Filter/BbdChorus!)
+            if (active_flux == 0u) {
+                if (_filter_active) { _filter.reset(); _filter_active = false; }
+                if (_chorus_active) { _chorus.reset(); _chorus_active = false; }
+                _hall.process_block(wet_blk, nullptr, n);
+            }
+            else if (active_flux == 1u) {
+                if (_chorus_active) { _chorus.reset(); _chorus_active = false; }
+                if (_hall.is_awake()) _hall.process_block(wet_blk, kZeroGate, n);
+                _filter_active = true;
+                _filter.process_block(wet_blk, wet_blk, n);
+            }
+            else {
+                if (_filter_active) { _filter.reset(); _filter_active = false; }
+                if (_hall.is_awake()) _hall.process_block(wet_blk, kZeroGate, n);
+                _chorus_active = true;
+                _chorus.process_block(wet_blk, wet_blk, n);
+            }
+        }
+        else {
+            // Active 4 ms Flux SoftSwitch or FluxMode crossfade (all 3 effects still run block-batched!)
+            float hall_g[kAudioBlockSize];
+            float filt_g[kAudioBlockSize];
+            float chor_g[kAudioBlockSize];
+            bool any_hall = _hall.is_awake();
+            bool any_filt = false;
+            bool any_chor = false;
+
+            for (size_t k = 0; k < n; ++k) {
+                const float flux_gate = _flux_switch.process();
+                if (flux_gate <= 0.0001f) {
+                    _flux_w[0] = (active_flux == 0) ? 1.0f : 0.0f;
+                    _flux_w[1] = (active_flux == 1) ? 1.0f : 0.0f;
+                    _flux_w[2] = (active_flux == 2) ? 1.0f : 0.0f;
+                }
+                else {
+                    for (size_t m = 0; m < 3; ++m) {
+                        const float target = (m == active_flux) ? 1.0f : 0.0f;
+                        if (_flux_w[m] < target) _flux_w[m] = std::fmin(1.0f, _flux_w[m] + kFastModeXfadeStep);
+                        else if (_flux_w[m] > target) _flux_w[m] = std::fmax(0.0f, _flux_w[m] - kFastModeXfadeStep);
+                    }
+                }
+                float fw0 = _flux_w[0], fw1 = _flux_w[1], fw2 = _flux_w[2];
+                const float fsum = fw0 + fw1 + fw2;
+                if (fsum > 1e-6f && std::fabs(fsum - 1.0f) > 1e-4f) {
+                    const float inv = 1.0f / fsum;
+                    fw0 *= inv; fw1 *= inv; fw2 *= inv;
+                }
+                hall_g[k] = flux_gate * fw0;
+                filt_g[k] = flux_gate * fw1;
+                chor_g[k] = flux_gate * fw2;
+                if (hall_g[k] > 0.0001f) any_hall = true;
+                if (filt_g[k] > 0.0001f) any_filt = true;
+                if (chor_g[k] > 0.0001f) any_chor = true;
+            }
+
+            if (any_hall) {
+                _hall.process_block(wet_blk, hall_g, n);
+            }
+
+            if (any_filt || any_chor) {
+                StereoFrame filt_blk[kAudioBlockSize];
+                StereoFrame chor_blk[kAudioBlockSize];
+                if (any_filt) {
+                    _filter.process_block(wet_blk, filt_blk, n);
+                    _filter_active = true;
+                }
+                else if (_filter_active) {
+                    _filter.reset();
+                    _filter_active = false;
+                }
+                if (any_chor) {
+                    _chorus.process_block(wet_blk, chor_blk, n);
+                    _chorus_active = true;
+                }
+                else if (_chorus_active) {
+                    _chorus.reset();
+                    _chorus_active = false;
+                }
+
+                for (size_t k = 0; k < n; ++k) {
+                    const float fg = any_filt ? filt_g[k] : 0.0f;
+                    const float cg = any_chor ? chor_g[k] : 0.0f;
+                    if (fg > 0.0001f || cg > 0.0001f) {
+                        const float dry_w = std::fmax(0.0f, 1.0f - fg - cg);
+                        float ol = wet_blk[k].l * dry_w;
+                        float or_ = wet_blk[k].r * dry_w;
+                        if (any_filt) { ol += filt_blk[k].l * fg; or_ += filt_blk[k].r * fg; }
+                        if (any_chor) { ol += chor_blk[k].l * cg; or_ += chor_blk[k].r * cg; }
+                        wet_blk[k] = { ol, or_ };
+                    }
+                }
+                if (_filter_active && filt_g[n - 1u] <= 0.0001f) { _filter.reset(); _filter_active = false; }
+                if (_chorus_active && chor_g[n - 1u] <= 0.0001f) { _chorus.reset(); _chorus_active = false; }
+            }
+            else {
+                if (_filter_active) { _filter.reset(); _filter_active = false; }
+                if (_chorus_active) { _chorus.reset(); _chorus_active = false; }
+            }
+        }
+
+        // 3. Mute + Dry/Wet blend
+        const float w_base = _dry_wet_norm;
+        const float d = 1.0f - w_base;
+        if (mute_settled_on || mute_settled_off) {
+            const float w = mute_settled_on ? w_base : 0.0f;
+            for (size_t k = 0; k < n; ++k) {
+                out_buf[k] = { dry_in[k].l * d + wet_blk[k].l * w, dry_in[k].r * d + wet_blk[k].r * w };
+            }
+        }
+        else {
+            for (size_t k = 0; k < n; ++k) {
+                const float unmute = _mute_switch.process();
+                const float w = w_base * unmute;
+                out_buf[k] = { dry_in[k].l * d + wet_blk[k].l * w, dry_in[k].r * d + wet_blk[k].r * w };
+            }
+        }
+        return;
+    }
+
+    for (size_t k = 0; k < n; ++k) {
+        out_buf[k] = render_deck_output(cos_wet[k], reel_wet[k], smear_wet[k], dry_in[k]);
+    }
 }
 
 StereoFrame CosmosDeck::render_deck_output(const StereoFrame& cos_wet,

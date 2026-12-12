@@ -54,10 +54,23 @@ public:
     return _stage.load(std::memory_order_acquire) == Stage::idle;
   }
 
+  bool is_settled_on() const
+  {
+    return _on.load(std::memory_order_relaxed)
+        && (_stage.load(std::memory_order_relaxed) == Stage::hold);
+  }
+
+  bool is_settled_off() const
+  {
+    return !_on.load(std::memory_order_relaxed)
+        && (_stage.load(std::memory_order_relaxed) == Stage::idle);
+  }
+
   float process(const bool inverse = false) 
   {
     const bool on = _on.load(std::memory_order_relaxed);
-    Stage st = _stage.load(std::memory_order_relaxed);
+    const Stage prev_st = _stage.load(std::memory_order_relaxed);
+    Stage st = prev_st;
     switch (st) {
       case Stage::idle:
         _out = 0;
@@ -89,7 +102,9 @@ public:
         if (--_iterator <= 0) st = Stage::idle;
         break;
     }
-    _stage.store(st, std::memory_order_release);
+    if (st != prev_st) {
+      _stage.store(st, std::memory_order_release);
+    }
     return std::clamp(inverse ? 1.f - _out : _out, 0.f, 1.f);
   }
 

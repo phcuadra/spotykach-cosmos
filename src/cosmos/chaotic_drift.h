@@ -94,6 +94,81 @@ public:
         if (_tap_offset < 1.0e-4f) _tap_offset = 0.0f;
     }
 
+    // Block-rate step for all modes (0.015..0.55 Hz LFO changes < 0.001 turn per 2 ms block -> 96x fewer trig calls!)
+    void process_block(float* pan_out, float* uni_out, float* tap_out, const size_t n)
+    {
+        if (n == 0) return;
+        const float nf = static_cast<float>(n);
+        const float inv_n = 1.0f / nf;
+
+        _chaos_t += _chaos_inc * nf;
+        if (_chaos_t >= 1.0f) {
+            _chaos_t -= 1.0f;
+            _chaos_prev = _chaos_next;
+            _advance_logistic();
+            _chaos_next = _chaos_x;
+        }
+        const float u = _chaos_t * _chaos_t * (3.0f - 2.0f * _chaos_t);
+        const float chaos = _chaos_prev + u * (_chaos_next - _chaos_prev);
+        const float freq = _base_freq_hz * (0.45f + 1.40f * chaos);
+        _phase += freq * _inv_sr * nf;
+        if (_phase >= 1.0f) _phase -= 1.0f;
+
+        const float prev_p = _pan;
+        const float prev_u = _unipolar;
+        const float prev_t = _tap_offset;
+
+        const float s = fast_sin_turns(_phase);
+        _pan = s * _depth_norm;
+        _unipolar = 0.5f * (s + 1.0f);
+
+        float target_tap = 0.0f;
+        if (_depth_norm > 0.75f) {
+            const float shimmer = (_depth_norm - 0.75f) * 4.0f;
+            const float max_samp = 0.0045f * _sample_rate;
+            target_tap = shimmer * shimmer * max_samp * _unipolar;
+        }
+        // Exact 1 - (1 - 0.001)^96 = 0.09158f for full 96-sample blocks
+        const float a_tap = (n == 96u) ? 0.09158f : std::fmin(1.0f, 0.001f * nf);
+        _tap_offset = prev_t + a_tap * (target_tap - prev_t);
+        if (_tap_offset < 1.0e-4f) _tap_offset = 0.0f;
+
+        if (pan_out != nullptr) {
+            const float dp = (_pan - prev_p) * inv_n;
+            float cur = prev_p;
+            for (size_t k = 0; k < n; ++k) {
+                cur += dp;
+                pan_out[k] = cur;
+            }
+        }
+        if (uni_out != nullptr) {
+            const float du = (_unipolar - prev_u) * inv_n;
+            float cur = prev_u;
+            for (size_t k = 0; k < n; ++k) {
+                cur += du;
+                uni_out[k] = cur;
+            }
+        }
+        if (tap_out != nullptr) {
+            if (prev_t <= 0.0f && _tap_offset <= 0.0f) {
+                for (size_t k = 0; k < n; ++k) tap_out[k] = 0.0f;
+            }
+            else {
+                const float dt = (_tap_offset - prev_t) * inv_n;
+                float cur = prev_t;
+                for (size_t k = 0; k < n; ++k) {
+                    cur += dt;
+                    tap_out[k] = cur;
+                }
+            }
+        }
+    }
+
+    void process_block_uni(float* uni_out, const size_t n)
+    {
+        process_block(nullptr, uni_out, nullptr, n);
+    }
+
     float pan() const { return _pan; }               // [-1, +1]
     float unipolar() const { return _unipolar; }     // [0, 1]
     float tap_offset() const { return _tap_offset; } // [0, ~216] samples

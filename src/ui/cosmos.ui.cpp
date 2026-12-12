@@ -1,5 +1,8 @@
 #include "cosmos.ui.h"
 #include "dsp/lutsinosc.h"
+#ifdef COSMOS_DIAG
+#include "hw/diag.h"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -24,8 +27,8 @@ static constexpr uint32_t kHallBlue      = 0x5CE1FF; // Giant Hall
 static constexpr uint32_t kFilterLP      = 0x7F1EA6;
 static constexpr uint32_t kFilterHP      = 0x29C745;
 static constexpr uint32_t kChorusRose    = 0xFF3A7A; // BBD Stereo Chorus (Warm Rose/Coral)
-static constexpr uint32_t kSmearCloudA   = 0x6EE0CC; // Deck A Smear cloud (Warm Aqua-Amber mist)
-static constexpr uint32_t kSmearCloudB   = 0x78A2FF; // Deck B Smear cloud (Ice-Indigo mist)
+static constexpr uint32_t kSmearCloudA   = 0x28D4B8; // Deck A Smear cloud (Deep Teal-Aqua mist)
+static constexpr uint32_t kSmearCloudB   = 0x4478FF; // Deck B Smear cloud (Deep Sapphire-Ice mist)
 
 static constexpr std::array<uint32_t, kStorageTapeCount> kTapeColor = {
     0x0055FF, // Blue
@@ -239,10 +242,12 @@ void CosmosUI::process_midi()
     while (_hw.midi_uart.HasEvents()) {
         _handle_midi_event(_hw.midi_uart.PopEvent());
     }
+#if !defined(DEBUG) && !defined(COSMOS_DIAG)
     _hw.midi_usb.Listen();
     while (_hw.midi_usb.HasEvents()) {
         _handle_midi_event(_hw.midi_usb.PopEvent());
     }
+#endif
 }
 
 void CosmosUI::_handle_midi_event(const MidiEvent& e)
@@ -565,24 +570,36 @@ void CosmosUI::_on_pad_touch(Hardware::Pad pad)
             _touched.set(GritA);
             if (alt) da.toggle_grit_lock();
             else da.set_grit_on(true);
+#ifdef COSMOS_DIAG
+            diag::log_event("Pad GritA DOWN (alt=%d on=%d)", alt ? 1 : 0, da.is_grit_on() ? 1 : 0);
+#endif
             break;
 
         case P::FluxA:
             _touched.set(FluxA);
             if (alt) da.toggle_flux_lock();
             else da.set_flux_on(true);
+#ifdef COSMOS_DIAG
+            diag::log_event("Pad FluxA DOWN (alt=%d on=%d)", alt ? 1 : 0, da.is_flux_on() ? 1 : 0);
+#endif
             break;
 
         case P::GritB:
             _touched.set(GritB);
             if (alt) db.toggle_grit_lock();
             else db.set_grit_on(true);
+#ifdef COSMOS_DIAG
+            diag::log_event("Pad GritB DOWN (alt=%d on=%d)", alt ? 1 : 0, db.is_grit_on() ? 1 : 0);
+#endif
             break;
 
         case P::FluxB:
             _touched.set(FluxB);
             if (alt) db.toggle_flux_lock();
             else db.set_flux_on(true);
+#ifdef COSMOS_DIAG
+            diag::log_event("Pad FluxB DOWN (alt=%d on=%d)", alt ? 1 : 0, db.is_flux_on() ? 1 : 0);
+#endif
             break;
 
         case P::SeqA:

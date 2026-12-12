@@ -56,6 +56,20 @@ public:
                            const bool drive_only,
                            const bool frozen);
 
+    // Block-batched read-only sequential SDRAM read + playhead advance (for Cosmos Melt-In & outgoing crossfade)
+    void read_block_frozen(const float* micro_tap, StereoFrame* sh_out, const size_t n);
+
+    // Block-batched active Cosmos sequential SDRAM read & write (zero bank-bouncing & zero SDRAM neighbor reads!)
+    void read_block(const float* micro_tap, StereoFrame* fb_out, StereoFrame* sh_out, const size_t n);
+    void write_block(const StereoFrame* fb_only,
+                     const StereoFrame* rec_in,
+                     const float* rec_gate,
+                     const float* erase_mult,
+                     const float disintegrate_rate_scale,
+                     const bool drive_only,
+                     const bool frozen,
+                     const size_t n);
+
     // WAV loading helpers
     StereoFrame* raw() { return _buf; }
     const StereoFrame* raw() const { return _buf; }
@@ -125,6 +139,7 @@ private:
     float        _hp_y_l;
     float        _hp_x_r;
     float        _hp_y_r;
+    StereoFrame  _wear_lp;
     uint8_t      _rms_decim;
 
     Disintegrate _disintegrator;

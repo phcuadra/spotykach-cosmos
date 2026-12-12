@@ -5,6 +5,14 @@ ifeq ($(DEBUG), 1)
 C_DEFS += -DINFS_LOG=1
 endif
 
+ifeq ($(DIAG), 1)
+C_DEFS += -DCOSMOS_DIAG=1
+endif
+
+ifeq ($(BENCH), 1)
+C_DEFS += -DCOSMOS_DIAG=1 -DCOSMOS_BENCH=1
+endif
+
 USE_FATFS = 1
 
 TARGET = spotykach-cosmos
@@ -21,7 +29,7 @@ BOOT_BIN = bootloader-spotykach-v2.bin
 
 C_INCLUDES = -Isrc/ -Ilib/ \
 	-I$(LIBDAISY_DIR)/Middlewares/Patched/ST/STM32_USB_Device_Library/Class/CDC/Inc
-C_USER_FLAGS = -ffast-math -funroll-loops
+C_USER_FLAGS = -ffast-math
 C_DEFS += -DINFS_LOG_TARGET=daisy::LOGGER_EXTERNAL
 
 LDFLAGS += -Wl,--no-warn-rwx-segments
@@ -57,3 +65,13 @@ test:
 		src/dsp/hann.cpp src/dsp/biquad.cpp src/dsp/filter.cpp src/dsp/bbd_chorus.cpp \
 		-o build/test_cosmos
 	./build/test_cosmos
+
+test-fast:
+	mkdir -p build
+	$(HOST_CXX) -std=c++17 -O2 \
+		-Itests/stub -Isrc -I$(DAISYSP_DIR)/Source \
+		tests/test_cosmos.cpp \
+		$(wildcard src/cosmos/*.cpp) \
+		src/dsp/hann.cpp src/dsp/biquad.cpp src/dsp/filter.cpp src/dsp/bbd_chorus.cpp \
+		-o build/test_cosmos_fast
+	./build/test_cosmos_fast

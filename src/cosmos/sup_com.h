@@ -55,7 +55,7 @@ public:
 
         if (_amount >= 0.48f) return 1.0f;
 
-        const float sup = (0.48f - _amount) / 0.48f; // [0..1], max at full CCW
+        const float sup = (0.48f - _amount) * (1.0f / 0.48f); // [0..1], max at full CCW
         const float thresh = 0.015f;
         if (_in_env <= thresh) return 1.0f;
 
@@ -73,7 +73,7 @@ public:
 
         if (_amount <= 0.52f) return;
 
-        const float comp = (_amount - 0.52f) / 0.48f; // [0..1], max at full CW
+        const float comp = (_amount - 0.52f) * (1.0f / 0.48f); // [0..1], max at full CW
 
         // Noise gate floor (-62 dBFS) so pure silence stays dead silent
         static constexpr float kGateFloor = 0.0008f;
@@ -81,7 +81,7 @@ public:
         if (_wet_env <= kGateFloor) return;
 
         // Smooth fade-in of upward lift above noise floor
-        const float gate_t = (_wet_env - kGateFloor) / (0.004f);
+        const float gate_t = (_wet_env - kGateFloor) * 250.0f;
         const float gate_fade = gate_t >= 1.0f ? 1.0f : gate_t * gate_t * (3.0f - 2.0f * gate_t);
 
         float gain = 1.0f;
