@@ -129,6 +129,7 @@ void DriftingLine::_update_len_cache()
 
 void DriftingLine::init(StereoFrame* buf, const size_t capacity, const float sample_rate, const uint32_t seed_salt)
 {
+    std::memset(&s_line_wr, 0, sizeof(s_line_wr));
     _buf = buf;
     _capacity = capacity;
     _sample_rate = sample_rate > 1000.0f ? sample_rate : 48000.0f;

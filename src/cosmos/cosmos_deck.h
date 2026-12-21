@@ -316,7 +316,9 @@ private:
 
     static constexpr int32_t kModeXfadeSamples = 1920; // 40 ms click-free Cosmos <-> Reel <-> Smear crossfade @ 48 kHz
     static constexpr float   kModeXfadeStep    = 1.0f / static_cast<float>(kModeXfadeSamples);
-    static constexpr float   kMeltStep         = 1.0f / (0.75f * kSampleRate); // 750 ms Melt-In feed into Smear
+    static constexpr float   kMeltStep         = 1.0f / (1.25f * kSampleRate); // 1.25 s Melt-In feed into Smear
+    static constexpr float   kMeltAttackInv    = 1.25f / 0.025f;               // 25 ms smoothstep fade-in (zero t=0 tank step click)
+    static constexpr float   kMeltGain         = 1.50f;                        // Unity loudness match on full Cosmos/Reel -> Smear handoff
 
     DeckRef _ref;
     float   _sample_rate;

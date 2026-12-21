@@ -95,6 +95,7 @@ _frozen          { false }
 
 void CosmosCore::init(const Params& p)
 {
+    std::memset(&s_core, 0, sizeof(s_core));
     const float sr = p.sample_rate > 1000.0f ? p.sample_rate : kSampleRate;
     _xfade_smooth.init(sr);
     _palimpsest_smooth.init(sr);

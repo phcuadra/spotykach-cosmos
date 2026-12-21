@@ -58,7 +58,7 @@ clean-libs:
 HOST_CXX ?= g++
 test:
 	mkdir -p build
-	$(HOST_CXX) -std=c++17 -O2 -g -fsanitize=address,undefined \
+	$(HOST_CXX) -std=c++17 -O2 -g -DCOSMOS_UNIT_TEST -fsanitize=address,undefined \
 		-Itests/stub -Isrc -I$(DAISYSP_DIR)/Source \
 		tests/test_cosmos.cpp \
 		$(wildcard src/cosmos/*.cpp) \
@@ -68,7 +68,7 @@ test:
 
 test-fast:
 	mkdir -p build
-	$(HOST_CXX) -std=c++17 -O2 \
+	$(HOST_CXX) -std=c++17 -O2 -DCOSMOS_UNIT_TEST \
 		-Itests/stub -Isrc -I$(DAISYSP_DIR)/Source \
 		tests/test_cosmos.cpp \
 		$(wildcard src/cosmos/*.cpp) \

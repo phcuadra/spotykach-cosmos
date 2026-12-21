@@ -34,8 +34,27 @@ _awake       { false },
 _raw_buf     { nullptr }
 {}
 
+#ifdef __ARM_ARCH
+#define HALL_DTCM __attribute__((section(".dtcmram_bss"), aligned(32)))
+#else
+#define HALL_DTCM
+#endif
+
+namespace {
+struct HallBlockScratch {
+    float dl[96];
+    float dr[96];
+    float tap_l[4][96];
+    float tap_r[4][96];
+    float wr_l[4][96];
+    float wr_r[4][96];
+};
+static HallBlockScratch HALL_DTCM s_hall_blk;
+} // namespace
+
 void GiantHall::init(const float sample_rate, float* tank_buf)
 {
+    std::memset(&s_hall_blk, 0, sizeof(s_hall_blk));
     _sample_rate = sample_rate > 1000.0f ? sample_rate : 48000.0f;
     const float inv_sr = 1.0f / _sample_rate;
     for (size_t i = 0; i < 4; ++i) {
@@ -234,24 +253,6 @@ void GiantHall::process(StereoFrame& inout, const float gate)
     inout.l = inout.l * dry_amt + wet_l * wet_amt;
     inout.r = inout.r * dry_amt + wet_r * wet_amt;
 }
-
-#ifdef __ARM_ARCH
-#define HALL_DTCM __attribute__((section(".dtcmram_bss"), aligned(32)))
-#else
-#define HALL_DTCM
-#endif
-
-namespace {
-struct HallBlockScratch {
-    float dl[96];
-    float dr[96];
-    float tap_l[4][96];
-    float tap_r[4][96];
-    float wr_l[4][96];
-    float wr_r[4][96];
-};
-static HallBlockScratch HALL_DTCM s_hall_blk;
-} // namespace
 
 void GiantHall::process_block(StereoFrame* inout, const float* gates, const size_t count)
 {

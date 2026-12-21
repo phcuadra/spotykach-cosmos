@@ -1,7 +1,15 @@
 #include "hardware.h"
+#include <cstring>
 
 using namespace spotykach;
 using namespace daisy;
+
+#ifdef __ARM_ARCH
+extern "C" {
+    extern uint32_t _ssram1_bss;
+    extern uint32_t _esram1_bss;
+}
+#endif
 
 namespace spotykach
 {
@@ -46,6 +54,18 @@ void Hardware::Init(float sr, size_t blocksize)
     const float kProcessRate = sr / blocksize;
 
     seed.Init(true);
+
+#ifdef __ARM_ARCH
+    // Clear non-cacheable RAM_D2 DMA buffers (.sram1_bss: dsy_audio_tx/rx_buffer, adc1_mux_cache,
+    // dac_buf, etc.) strictly AFTER seed.Init() has configured clocks & MPU and BEFORE any DMA
+    // peripheral starts, eliminating the 4 ms first-block uninitialized audio DMA pop.
+    const uintptr_t s1_start = reinterpret_cast<uintptr_t>(&_ssram1_bss);
+    const uintptr_t s1_end   = reinterpret_cast<uintptr_t>(&_esram1_bss);
+    if (s1_end > s1_start) {
+        std::memset(&_ssram1_bss, 0, static_cast<size_t>(s1_end - s1_start));
+        __DSB();
+    }
+#endif
 
     boot_btn_.Init(seed::D2, 0, Switch::TYPE_MOMENTARY, Switch::POLARITY_INVERTED, GPIO::Pull::NOPULL);
 

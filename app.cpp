@@ -1,5 +1,6 @@
 #include "app.h"
 
+#include <cstring>
 #include "common.h"
 #include "hw/hardware.h"
 #include "hw/cosmos.sdram.h"
@@ -34,11 +35,16 @@ public:
 private:
     NOCOPY(AppImpl)
 
+    static constexpr uint32_t kBootMuteSamples = 2304; // 48 ms @ 48 kHz (lets codec HPF & switches settle)
+    static constexpr uint32_t kBootFadeSamples = 1152; // 24 ms smoothstep fade-in
+    static constexpr uint32_t kBootFadeEnd     = kBootMuteSamples + kBootFadeSamples;
+
     Hardware      _hw;
     CosmosCore    _core;
     Settings      _settings;
     CosmosStorage _storage;
     CosmosUI      _ui;
+    uint32_t      _boot_samples { 0 };
 };
 
 } // namespace spotykach
@@ -92,9 +98,24 @@ static void AudioCallback(AudioHandle::InputBuffer in,
     impl.ProcessAudio(in, out, size);
 }
 
+#ifdef __ARM_ARCH
+extern "C" {
+    extern uint32_t _sdtcmram_bss;
+    extern uint32_t _edtcmram_bss;
+}
+#endif
+
 void AppImpl::Init()
 {
 #ifdef __ARM_ARCH
+    // Zero .dtcmram_bss (marked NOLOAD in alt_sram.lds and not cleared by libDaisy startup)
+    // so power-on STM32H7 D0TCM/D1TCM SRAM garbage (NaN/Inf) never leaks into DTCM scratch buffers.
+    const size_t dtcm_bytes = reinterpret_cast<uintptr_t>(&_edtcmram_bss)
+                            - reinterpret_cast<uintptr_t>(&_sdtcmram_bss);
+    if (dtcm_bytes > 0) {
+        std::memset(&_sdtcmram_bss, 0, dtcm_bytes);
+    }
+
     // Enable FPU Flush-to-Zero (FZ) and Default-NaN (DN) in both FPSCR (Thread mode)
     // and FPU->FPDSCR (inherited automatically on Cortex-M7 exception entry into Audio ISR)
     __set_FPSCR(__get_FPSCR() | (1u << 24) | (1u << 25));
@@ -210,6 +231,22 @@ void AppImpl::ProcessAudio(AudioHandle::InputBuffer in,
     _ui.read_cv();
     _core.process(in, out, size);
 #endif
+    if (_boot_samples < kBootFadeEnd) {
+        static constexpr float kInvBootFade = 1.0f / static_cast<float>(kBootFadeSamples);
+        for (size_t i = 0; i < size; ++i) {
+            float g = 1.0f;
+            if (_boot_samples < kBootMuteSamples) {
+                g = 0.0f;
+            }
+            else if (_boot_samples < kBootFadeEnd) {
+                const float t = static_cast<float>(_boot_samples - kBootMuteSamples) * kInvBootFade;
+                g = t * t * (3.0f - 2.0f * t);
+            }
+            out[0][i] *= g;
+            out[1][i] *= g;
+            if (_boot_samples < kBootFadeEnd) ++_boot_samples;
+        }
+    }
 }
 
 void Application::Init() { impl.Init(); }

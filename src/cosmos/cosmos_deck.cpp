@@ -1196,8 +1196,11 @@ StereoFrame CosmosDeck::process_smear(const StereoFrame& dry_in,
     StereoFrame melt { coupled_in.l, coupled_in.r };
     if (_melt_env > 0.0f) {
         if (!smear_frozen) {
-            // Smoothstep cosine-tapered Melt-In handoff (~350 ms) from outgoing Cosmos or Reel audio
-            const float m = _melt_env * _melt_env * (3.0f - 2.0f * _melt_env) * 0.95f;
+            // Smoothstep attack (25 ms) + release (1.15 s) Melt-In handoff from outgoing Cosmos or Reel audio
+            const float att_lin = std::fmin(1.0f, (1.0f - _melt_env) * kMeltAttackInv);
+            const float att = att_lin * att_lin * (3.0f - 2.0f * att_lin);
+            const float rel = _melt_env * _melt_env * (3.0f - 2.0f * _melt_env);
+            const float m = att * rel * kMeltGain;
             const StereoFrame& src = (_melt_src == EngineMode::Reel) ? reel_wet : cos_wet;
             melt.l += src.l * m;
             melt.r += src.r * m;
@@ -1243,7 +1246,10 @@ void CosmosDeck::process_smear_block(const StereoFrame* dry_in,
             StereoFrame melt = coupled_in[idx];
             if (_melt_env > 0.0f) {
                 if (!smear_frozen) {
-                    const float m = _melt_env * _melt_env * (3.0f - 2.0f * _melt_env) * 0.95f;
+                    const float att_lin = std::fmin(1.0f, (1.0f - _melt_env) * kMeltAttackInv);
+                    const float att = att_lin * att_lin * (3.0f - 2.0f * att_lin);
+                    const float rel = _melt_env * _melt_env * (3.0f - 2.0f * _melt_env);
+                    const float m = att * rel * kMeltGain;
                     const StereoFrame& src = (_melt_src == EngineMode::Reel) ? reel_wet[idx] : cos_wet[idx];
                     melt.l += src.l * m;
                     melt.r += src.r * m;

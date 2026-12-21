@@ -115,6 +115,9 @@ public:
     float current_wear() const { return 1.0f - _disintegrator.mean_health(); }
     size_t line_length(const size_t line_idx) const { return line_idx < kNumTankLines ? _len[line_idx] : kMinTankFrames; }
     bool is_ready() const { return _buf[0] != nullptr; }
+#ifdef COSMOS_UNIT_TEST
+    static void poison_scratch_for_test(const uint32_t even_word, const uint32_t odd_word);
+#endif
 
 private:
     NOCOPY(SmearEngine)

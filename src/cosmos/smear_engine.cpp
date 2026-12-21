@@ -32,6 +32,8 @@ static constexpr float kModSlew = 0.0010f;  // ~21 ms 1-pole slew @ 48 kHz (zero
 static constexpr float kHpR = 0.996f;       // ~30 Hz 1-pole DC blocker @ 48 kHz
 static constexpr float kSoftKnee = 0.85f;
 static constexpr float kSoftSpan = 0.80f;   // Exact C1 quadratic soft ceiling at +/-1.25 (+1.9 dBFS), zero vdiv
+static constexpr float kFeedGain = 0.65f;   // Tank injection scale (preserves headroom for multi-layer overdubs)
+static constexpr float kOutputMakeup = 1.30f; // Read-only output makeup (+4.6 dB combined vs 0.5x/1.0x)
 static constexpr float kSilenceFloor = 1e-12f;
 static constexpr float kSignalEps = 0.002f;
 static constexpr int32_t kMaxWriteStep = 8;
@@ -54,7 +56,6 @@ struct SmearBlockScratch {
     StereoFrame wr_val[SmearEngine::kNumTankLines][SmearEngine::kMaxBlockSize];
     StereoFrame feed_blk[SmearEngine::kMaxBlockSize];
     int32_t     pos_int_blk[SmearEngine::kNumTankLines][SmearEngine::kMaxBlockSize];
-    float       pos_frac_blk[SmearEngine::kNumTankLines][SmearEngine::kMaxBlockSize];
     int32_t     wr_start[SmearEngine::kNumTankLines][SmearEngine::kMaxBlockSize];
     int32_t     wr_delta[SmearEngine::kNumTankLines][SmearEngine::kMaxBlockSize];
     float       blur_blk[SmearEngine::kMaxBlockSize];
@@ -168,7 +169,7 @@ _bloom_env        { 0.0f },
 _in_env_fast      { 0.0f },
 _in_env_slow      { 0.0f },
 _tank_env         { 0.0f },
-_cached_mix_norm  { 0.5f },
+_cached_mix_norm  { 0.5f * kOutputMakeup },
 _norm_decim       { 0 },
 _heal_decim       { 0 },
 _cached_blur      { -1.0f },
@@ -247,6 +248,7 @@ void SmearEngine::_reset_filters()
 
 void SmearEngine::init(const DeckRef ref, StereoFrame* tank_buf, const float sample_rate, const uint32_t seed_salt)
 {
+    std::memset(&s_blk, 0, sizeof(s_blk));
     _ref = ref;
     _sample_rate = sample_rate > 1000.0f ? sample_rate : kSampleRate;
     _inv_sr = 1.0f / _sample_rate;
@@ -320,7 +322,7 @@ void SmearEngine::clear()
     _in_env_fast = 0.0f;
     _in_env_slow = 0.0f;
     _tank_env = 0.0f;
-    _cached_mix_norm = 0.5f;
+    _cached_mix_norm = 0.5f * kOutputMakeup;
     _norm_decim = 0;
     _heal_decim = 0;
     _cached_blur = -1.0f;
@@ -393,7 +395,8 @@ inline float SmearEngine::_compute_mix_norm(const float vis23, const float (&w2)
     const float v2 = vis23 * vis23;
     const float power = 2.0f + 2.0f * v2
                       + w20 * w20 + w21 * w21 + w22 * w22 + w23 * w23;
-    return (power <= 4.0001f && vis23 >= 0.999f) ? 0.5f : (1.0f / std::sqrt(power));
+    const float base = (power <= 4.0001f && vis23 >= 0.999f) ? 0.5f : (1.0f / std::sqrt(power));
+    return base * kOutputMakeup;
 }
 
 inline StereoFrame SmearEngine::_mix_output(const StereoFrame (&o)[kNumTankLines],
@@ -702,21 +705,29 @@ void SmearEngine::inject_wav_burst(const StereoFrame* src, const size_t frames)
     // Clear input diffuser state before & after so no stale ringing leaks into tank
     _clear_in_diff();
 
-    // Inject a smooth Hann-windowed burst (up to 0.85 s) + 2048-frame diffuser flush with smooth fade-out
-    const size_t burst = std::min<size_t>(frames, static_cast<size_t>(_sample_rate * 0.85f));
+    // Inject a smooth Tukey-windowed burst (up to 1.65 s) + 2048-frame diffuser flush with smooth fade-out
+    const size_t burst = std::min<size_t>(frames, static_cast<size_t>(_sample_rate * 1.65f));
     static constexpr size_t kFlushFrames = 2048;
     static constexpr size_t kFadeFrames  = 1024;
     const size_t total = burst + kFlushFrames;
-    const float inv_b = 1.0f / static_cast<float>(burst);
-    const float inv_f = 1.0f / static_cast<float>(kFadeFrames);
+    const size_t edge  = std::max<size_t>(1u, burst / 6u);
+    const float inv_e  = 1.0f / static_cast<float>(edge);
+    const float inv_f  = 1.0f / static_cast<float>(kFadeFrames);
 
     for (size_t n = 0; n < total; ++n) {
         float xl = 0.0f;
         float xr = 0.0f;
         if (n < burst) {
-            const float win = 0.5f - 0.5f * std::cos(6.2831853f * static_cast<float>(n) * inv_b);
-            xl = src[n].l * win * 0.65f;
-            xr = src[n].r * win * 0.65f;
+            float win = 1.0f;
+            if (n < edge) {
+                win = 0.5f - 0.5f * std::cos(3.14159265f * static_cast<float>(n) * inv_e);
+            }
+            else if (n >= burst - edge) {
+                const float t = static_cast<float>(burst - 1 - n) * inv_e;
+                win = 0.5f - 0.5f * std::cos(3.14159265f * t);
+            }
+            xl = src[n].l * win * 0.90f;
+            xr = src[n].r * win * 0.90f;
         }
         for (size_t s = 0; s < kNumInDiffStages; ++s) {
             xl = _in_diff[s][0].process(xl, 0.35f);
@@ -727,8 +738,8 @@ void SmearEngine::inject_wav_burst(const StereoFrame* src, const size_t frames)
             const float t = static_cast<float>(total - 1 - n) * inv_f;
             out_win = 0.5f - 0.5f * std::cos(3.14159265f * t);
         }
-        const float dl = xl * 0.5f * out_win;
-        const float dr = xr * 0.5f * out_win;
+        const float dl = soft_guard(xl) * kFeedGain * out_win;
+        const float dr = soft_guard(xr) * kFeedGain * out_win;
         for (size_t i = 0; i < kNumTankLines; ++i) {
             const size_t idx = n % _len[i];
             _buf[i][idx].l = soft_guard(_buf[i][idx].l + dl);
@@ -1077,7 +1088,7 @@ void SmearEngine::_process_chunk(const BlockIn& in, const size_t off, StereoFram
             const float y1r = d1r - g * v1r;
 
             if (std::fabs(y1l) > 1e-6f || std::fabs(y1r) > 1e-6f) any_feed_out = true;
-            s_blk.feed_blk[k] = { soft_guard(y1l) * 0.5f, soft_guard(y1r) * 0.5f };
+            s_blk.feed_blk[k] = { soft_guard(y1l) * kFeedGain, soft_guard(y1r) * kFeedGain };
         }
         _in_diff[0][0].idx = i0l; _in_diff[0][1].idx = i0r;
         _in_diff[1][0].idx = i1l; _in_diff[1][1].idx = i1r;
@@ -1101,6 +1112,14 @@ void SmearEngine::_process_chunk(const BlockIn& in, const size_t off, StereoFram
         const float w22 = need_tap2[2] ? (w2[2] * vis23 * norm) : 0.0f;
         const float w23 = need_tap2[3] ? (w2[3] * vis23 * norm) : 0.0f;
         const bool any_w2 = (w20 > 0.0f || w21 > 0.0f || w22 > 0.0f || w23 > 0.0f);
+        if (any_w2) {
+            // Guarantee unwritten secondary tap scratch lanes are strictly 0.0f so NaN/Inf * 0.0f can never poison ol/or_
+            for (size_t i = 0; i < kNumTankLines; ++i) {
+                if (!need_tap2[i]) {
+                    std::memset(s_blk.o2_blk[i], 0, n * sizeof(StereoFrame));
+                }
+            }
+        }
 
         for (size_t k = 0; k < n; ++k) {
             float ol = src_o[0][k].l * g1l0 + src_o[1][k].l * g1l1 + src_o[2][k].l * g1l2 + src_o[3][k].l * g1l3;
@@ -1155,10 +1174,15 @@ void SmearEngine::_process_chunk(const BlockIn& in, const size_t off, StereoFram
 
     // Block-rate progressive multi-tap bloom envelope (~5..14 s climb; 2 ms update = 2,500x finer than bloom tau!)
     if (!frozen) {
-        // Sample tank peak every 4 frames (cheap, catches all ringing energy)
+        // Sample tank peak every 4 frames alternating L/R (cheap, catches both channels)
         for (size_t k = 0; k < n; k += 4) {
-            const float p0 = std::fmax(std::fabs(s_blk.r_blk[0][k].l), std::fabs(s_blk.r_blk[1][k].l));
-            const float p1 = std::fmax(std::fabs(s_blk.r_blk[2][k].l), std::fabs(s_blk.r_blk[3][k].l));
+            const bool chk_r = ((k & 4u) != 0u);
+            const float p0 = chk_r
+                                 ? std::fmax(std::fabs(s_blk.r_blk[0][k].r), std::fabs(s_blk.r_blk[1][k].r))
+                                 : std::fmax(std::fabs(s_blk.r_blk[0][k].l), std::fabs(s_blk.r_blk[1][k].l));
+            const float p1 = chk_r
+                                 ? std::fmax(std::fabs(s_blk.r_blk[2][k].r), std::fabs(s_blk.r_blk[3][k].r))
+                                 : std::fmax(std::fabs(s_blk.r_blk[2][k].l), std::fabs(s_blk.r_blk[3][k].l));
             const float pm = std::fmax(p0, p1);
             if (pm > r_peak_max) r_peak_max = pm;
         }
@@ -1567,3 +1591,14 @@ float SmearEngine::mean_rms() const
     for (float v : _bin_rms) sum += v;
     return sum * (1.0f / static_cast<float>(kRingBins));
 }
+
+#ifdef COSMOS_UNIT_TEST
+void SmearEngine::poison_scratch_for_test(const uint32_t even_word, const uint32_t odd_word)
+{
+    uint32_t* raw = reinterpret_cast<uint32_t*>(&s_blk);
+    const size_t nwords = sizeof(s_blk) / sizeof(uint32_t);
+    for (size_t i = 0; i < nwords; ++i) {
+        raw[i] = (i & 1u) ? odd_word : even_word;
+    }
+}
+#endif
