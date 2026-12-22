@@ -13,8 +13,8 @@ namespace spotykach {
  *
  * Outputs:
  *   - pan()        in [-1, +1] for equal-power stereo panorama drift
- *   - unipolar()   in [0, 1]   for Phantom Line subsurface bleed swells
- *   - tap_offset() in samples  for optional Lexicon-style micro-tap shimmer above 75% Glow
+ *   - unipolar()   in [0, 1]   for Phantom Line subsurface bleed swells & Mod Out CV
+ *   - tap_offset() always 0.0f (Cosmos & Reel remain strictly pitch-pure across 0..100% Glow)
  */
 class ChaoticDrift {
 public:
@@ -81,17 +81,7 @@ public:
         const float s = fast_sin_turns(_phase);
         _pan = s * _depth_norm;
         _unipolar = 0.5f * (s + 1.0f);
-
-        // Strictly pitch-pure from 0..75% Glow; subtle +/-4.5 ms Lexicon micro-tap shimmer above 75%
-        float target_tap = 0.0f;
-        if (_depth_norm > 0.75f) {
-            const float shimmer = (_depth_norm - 0.75f) * 4.0f; // [0..1]
-            const float max_samp = 0.0045f * _sample_rate;       // ~216 samples @ 48k
-            target_tap = shimmer * shimmer * max_samp * _unipolar;
-        }
-        // Smooth tap offset (~20 ms) to prevent zipper glitches when sweeping Glow across 75%
-        _tap_offset += 0.001f * (target_tap - _tap_offset);
-        if (_tap_offset < 1.0e-4f) _tap_offset = 0.0f;
+        _tap_offset = 0.0f;
     }
 
     // Block-rate step for all modes (0.015..0.55 Hz LFO changes < 0.001 turn per 2 ms block -> 96x fewer trig calls!)
@@ -116,22 +106,11 @@ public:
 
         const float prev_p = _pan;
         const float prev_u = _unipolar;
-        const float prev_t = _tap_offset;
 
         const float s = fast_sin_turns(_phase);
         _pan = s * _depth_norm;
         _unipolar = 0.5f * (s + 1.0f);
-
-        float target_tap = 0.0f;
-        if (_depth_norm > 0.75f) {
-            const float shimmer = (_depth_norm - 0.75f) * 4.0f;
-            const float max_samp = 0.0045f * _sample_rate;
-            target_tap = shimmer * shimmer * max_samp * _unipolar;
-        }
-        // Exact 1 - (1 - 0.001)^96 = 0.09158f for full 96-sample blocks
-        const float a_tap = (n == 96u) ? 0.09158f : std::fmin(1.0f, 0.001f * nf);
-        _tap_offset = prev_t + a_tap * (target_tap - prev_t);
-        if (_tap_offset < 1.0e-4f) _tap_offset = 0.0f;
+        _tap_offset = 0.0f;
 
         if (pan_out != nullptr) {
             const float dp = (_pan - prev_p) * inv_n;
@@ -150,17 +129,7 @@ public:
             }
         }
         if (tap_out != nullptr) {
-            if (prev_t <= 0.0f && _tap_offset <= 0.0f) {
-                for (size_t k = 0; k < n; ++k) tap_out[k] = 0.0f;
-            }
-            else {
-                const float dt = (_tap_offset - prev_t) * inv_n;
-                float cur = prev_t;
-                for (size_t k = 0; k < n; ++k) {
-                    cur += dt;
-                    tap_out[k] = cur;
-                }
-            }
+            for (size_t k = 0; k < n; ++k) tap_out[k] = 0.0f;
         }
     }
 

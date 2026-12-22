@@ -19,7 +19,8 @@ static constexpr uint32_t kAmber         = 0xF7941D;
 static constexpr uint32_t kGold          = 0xFFD524;
 static constexpr uint32_t kIndigo        = 0x4E6BFF;
 static constexpr uint32_t kViolet        = 0xB85CFF;
-static constexpr uint32_t kCyan          = 0x1CE8D0; // Strata
+static constexpr uint32_t kCyan          = 0x1CE8D0; // UI accents (Blur / Pos / Palimpsest)
+static constexpr uint32_t kStrataCoral   = 0xFF4D28; // Strata (Hot Coral-Orange)
 static constexpr uint32_t kMint          = 0x48FF96; // Sync-Age
 static constexpr uint32_t kPhantomViolet = 0xA66CFF; // Phantom Bleed
 static constexpr uint32_t kWarmDrive     = 0xFFB830; // Tape Drive
@@ -51,12 +52,12 @@ uint32_t engine_mode_color(const CosmosDeck::EngineMode m)
 uint32_t grit_mode_color(const CosmosDeck::GritMode m)
 {
     switch (m) {
-        case CosmosDeck::GritMode::Strata:       return kCyan;
+        case CosmosDeck::GritMode::Strata:       return kStrataCoral;
         case CosmosDeck::GritMode::SyncAge:      return kMint;
         case CosmosDeck::GritMode::PhantomBleed: return kPhantomViolet;
         case CosmosDeck::GritMode::TapeDrive:    return kWarmDrive;
     }
-    return kCyan;
+    return kStrataCoral;
 }
 
 uint32_t flux_mode_color(const CosmosDeck::FluxMode m, const float p1)
@@ -1046,7 +1047,7 @@ void CosmosUI::_draw_ring(const DeckRef ref)
         else {
             const float h0 = dis0.health_bin32(b);
             const float h1 = dis1.health_bin32(b);
-            health = single_line ? h0 : (0.75f * h0 + 0.25f * h1);
+            health = single_line ? h0 : std::fmin(h0, h1);
         }
         const float crater_mask = health * health;        // Quadratic contrast keeps eroded craters pitch black
         const float rim = 4.0f * health * (1.0f - health); // Peaks at 1.0 along crater edges (health = 0.5)
@@ -1072,17 +1073,23 @@ void CosmosUI::_draw_ring(const DeckRef ref)
         h ^= h >> 15;
         const float sparkle = 0.55f + 0.45f * (static_cast<float>(h & 0xFFu) * (1.0f / 255.0f));
 
-        // Always-on oxide flaking along tape's defect map + blazing sparks when Grit actively sheds
+        // Oxide flaking sparks and glowing crater rims only appear while Grit is actively enabled
+        // (plus ~180 ms ember decay); when Grit is off, rings stay pure mode color with dark craters.
+        const bool grit_on = d.is_grit_on();
         const float live_spark = is_smear
                                      ? dis_sm.flake_spark(b)
                                      : (is_reel ? dis0.flake_spark(b)
                                                 : std::fmax(dis0.flake_spark(b), 0.70f * dis1.flake_spark(b)));
-        const float defect = is_smear
-                                 ? dis_sm.visual_flake_at(bin_norm, len0)
-                                 : dis0.visual_flake_at(bin_norm, len0);
-        const float always_flake = defect * (0.26f + 0.45f * std::fmax(c0, c1)) * crater_mask;
-        const float flake_lvl = std::clamp((always_flake + 1.15f * live_spark) * sparkle + 0.35f * rim, 0.0f, 1.0f)
-                                * win_scale * pal_boost;
+        float active_flake = 0.0f;
+        if (grit_on) {
+            const float defect = is_smear
+                                     ? dis_sm.visual_flake_at(bin_norm, len0)
+                                     : dis0.visual_flake_at(bin_norm, len0);
+            active_flake = defect * (0.28f + 0.45f * std::fmax(c0, c1)) * crater_mask;
+        }
+        const float rim_lvl   = grit_on ? (0.22f * rim) : 0.0f;
+        const float spark_lvl = (active_flake + 1.15f * live_spark) * sparkle;
+        const float flake_lvl = std::clamp(spark_lvl + rim_lvl, 0.0f, 1.0f) * win_scale * pal_boost;
 
         // Layer 1: Tape / cloud ribbon darkened into black craters where oxide shed
         const float buried_dim = (is_smear && is_phantom && b >= 16) ? 0.45f : 1.0f;
@@ -1117,13 +1124,9 @@ void CosmosUI::_draw_ring(const DeckRef ref)
         ring.set_point(b, 1.0f);
     }
 
-    if (is_smear) {
-        dis_sm.decay_flake_sparks(kSparkDecay62Hz);
-    }
-    else {
-        dis0.decay_flake_sparks(kSparkDecay62Hz);
-        if (!is_reel) dis1.decay_flake_sparks(kSparkDecay62Hz);
-    }
+    dis0.decay_flake_sparks(kSparkDecay62Hz);
+    dis1.decay_flake_sparks(kSparkDecay62Hz);
+    dis_sm.decay_flake_sparks(kSparkDecay62Hz);
 
     // Temporary knob overlays on move
     _show_value(_feedback[i], ring, base_col);

@@ -18,7 +18,7 @@ Each deck independently switches between three modes on the **`Mode A/B`** (`Ree
 
 ### Grit (`Grit + Tap` to cycle)
 Destructively ages the tape or reverb cloud while held (or latched with `Alt + Grit`), carving out dark gaps, dust crackle, and HF loss that you can heal anytime by recording fresh audio:
-- **Strata** *(Cyan)* — Shorter layers crumble first while longer, deeper layers linger underneath.
+- **Strata** *(Coral)* — Shorter layers crumble first while longer, deeper layers linger underneath.
 - **Sync-Age** *(Mint)* — All layers age together at an even pace while drifting out of sync.
 - **Phantom Bleed** *(Violet)* — Keeps a pristine hidden layer underground that ghosts through the eroding foreground as you turn up `Pos` (*Blur*) and `Glow`.
 - **Tape Drive** *(Amber)* — Warm tape saturation and gentle high-frequency patina without dropouts.
@@ -47,8 +47,8 @@ Output effects per deck (hold, or latch with `Alt + Flux`):
 | **`Pos`** | Window start | Blur / cross-feedback | Smear / diffusion | `Grit`: Dropout patch size · `Flux`: Hall Damp / Filter Q / Chorus Depth |
 | **`Pitch`** | Tape speed (`0.25×`–`2×`, noon = `1×`) | Tape speed (`0.25×`–`2×`, noon = `1×`) | Reverb speed (`0.25×`–`2×` + V/Oct) | `Alt`: Line 2 interval (Cosmos) / Tank brightness (Smear) · `Grit`: Erosion rate · `Flux`: Hall Decay / Filter Cutoff / Chorus Rate |
 | **`Env`** | Window edge fade | CCW: Suppressor · CW: Upward Comp | CCW: Suppressor · CW: Upward Comp | — |
-| **`Cycle`** | Drift rate | Drift rate | Reverb modulation rate | — |
-| **`Glow`** | Drift depth (`>75%` adds shimmer) | Drift depth (`>75%` adds shimmer) | Modulation depth (`>75%` lush chorus) | — |
+| **`Cycle`** | Stereo pan drift rate | Stereo pan drift rate | Reverb modulation rate | — |
+| **`Glow`** | Stereo pan drift depth | Stereo pan drift depth | Reverb modulation depth | — |
 | **`Play`** | Play / Stop | Toggle Record (*Red* = rec) | Toggle Record (*Red* = rec) | Reel `Alt+Play`: Overdub · Cosmos/Smear `Alt+Play`: Mute · `Hold Tap+Play`: SD WAV Loader |
 | **`Rev`** | Reverse | Reverse | Reverse reverb | Cosmos SD Loader: load WAV into second loop only |
 | **`Seq`** | Retrigger window | Hold to erase | Hold to carve out cloud | `Alt+Seq` (hold): Clear deck · SD Loader: next / `Alt+Seq` prev file |
@@ -76,7 +76,7 @@ Both decks share the same mode colors across their rings, `Play` LEDs, and `Cycl
 - **Reel (`Mode` Up):** **Warm amber** active window arc with crisp **cyan-white** edge ticks and a single white playhead comet.
 - **Cosmos (`Mode` Center):** **Indigo** tape energy with **white** and **gold** chasing playhead comets and pitch-black craters wherever oxide has eroded.
 - **Smear (`Mode` Down):** Soft **teal-aqua** cloud glow with four slowly drifting mist nodes.
-- **Oxide Activity:** Subtle glints on worn patches when idle; bright **cyan / mint / violet** sparks whenever `Grit` is eroding.
+- **Oxide Activity:** Rings stay pure mode color while pristine; bright **coral / mint / violet** sparks erupt while `Grit` is actively eroding, leaving dark craters where oxide has shed.
 
 ---
 
@@ -91,7 +91,7 @@ Both decks share the same mode colors across their rings, `Play` LEDs, and `Cycl
 ### 2. Disintegrating Cathedral
 - **Switches:** `Mode A` Down (*Smear*) · `Mod A` Down (*Abyss*) · `Center` Left
 - **Knobs:** `Mix A` `98–100%` · `Pos A` `65%` · `Alt + Pitch A` `70%` · `Env A` `70%` *(lifts quiet tails)*
-- **FX:** Latch `Grit A` in **Strata** *(Cyan)* or **Phantom Bleed** *(Violet)* — `Rate` `60%`, `Patch` `50%`, `Wear` `55%`
+- **FX:** Latch `Grit A` in **Strata** *(Coral)* or **Phantom Bleed** *(Violet)* — `Rate` `60%`, `Patch` `50%`, `Wear` `55%`
 - Flip `Mode A` Down from an active Cosmos loop to melt it in, then listen as bright reflections erode away while deep resonances (or the hidden Phantom layer) linger underneath.
 
 ### 3. Palimpsest (Two Hidden Worlds)

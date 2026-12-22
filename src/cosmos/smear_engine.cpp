@@ -779,10 +779,8 @@ void SmearEngine::_process_chunk(const BlockIn& in, const size_t off, StereoFram
 {
     const float target_blur = clamp01(in.blur_norm);
     const float depth = clamp01(in.mod_depth_norm);
-    // Above 75% Glow, expand ahead-of-head shimmer excursion smoothly up to ~4 ms
-    const float target_mod_samp = (depth <= 0.75f)
-                                      ? (16.0f * (depth * (1.0f / 0.75f)))
-                                      : (16.0f + 140.0f * ((depth - 0.75f) * 4.0f));
+    // Smooth quadratic reverb tank modulation depth across full 0..100% Glow (up to ~3.25 ms)
+    const float target_mod_samp = 156.0f * depth * depth;
     const bool just_primed = !_mod_primed;
     if (just_primed) {
         _mod_max_smooth = target_mod_samp;
